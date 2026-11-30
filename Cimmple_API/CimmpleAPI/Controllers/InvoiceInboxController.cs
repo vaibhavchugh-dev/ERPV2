@@ -160,14 +160,21 @@ namespace CimmpleAPI.Controllers
                 InvoiceInboxItem.StatusFailed, InvoiceInboxItem.StatusNoAttachment
             };
 
-            var unreadCount = await scoped.CountAsync(x => !x.IsRead && openStatuses.Contains(x.Status), ct);
+            // "New" matches the list badge: nothing extracted yet, including no PDF, a failed run, or one still reading.
+            var newStatuses = new[]
+            {
+                InvoiceInboxItem.StatusNew, InvoiceInboxItem.StatusNoAttachment,
+                InvoiceInboxItem.StatusFailed, InvoiceInboxItem.StatusExtracting
+            };
+            var newCount = Count(newStatuses);
 
             var filtered = scoped;
             var wanted = (status ?? "Open").Trim();
             if (wanted.Equals("Open", StringComparison.OrdinalIgnoreCase))
                 filtered = filtered.Where(x => openStatuses.Contains(x.Status));
-            else if (wanted.Equals("Unread", StringComparison.OrdinalIgnoreCase))
-                filtered = filtered.Where(x => !x.IsRead && openStatuses.Contains(x.Status));
+            else if (wanted.Equals("New", StringComparison.OrdinalIgnoreCase)
+                     || wanted.Equals("Unread", StringComparison.OrdinalIgnoreCase))
+                filtered = filtered.Where(x => newStatuses.Contains(x.Status));
             else if (!wanted.Equals("All", StringComparison.OrdinalIgnoreCase))
                 filtered = filtered.Where(x => x.Status == wanted);
 
@@ -260,7 +267,7 @@ namespace CimmpleAPI.Controllers
                     {
                         open = Count(openStatuses),
                         ready = Count(InvoiceInboxItem.StatusExtracted),
-                        unread = unreadCount,
+                        unread = newCount,
                         processing = Count(InvoiceInboxItem.StatusExtracting),
                         failed = Count(InvoiceInboxItem.StatusFailed, InvoiceInboxItem.StatusNoAttachment),
                         converted = Count(InvoiceInboxItem.StatusConverted),

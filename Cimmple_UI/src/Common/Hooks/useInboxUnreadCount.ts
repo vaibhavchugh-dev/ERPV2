@@ -13,7 +13,8 @@ export function notifyInboxChanged() {
 }
 
 /**
- * Number of unread inbox items for the working site (0 when the user has no Inbox access).
+ * Number of New inbox items (received, not extracted yet) for the working site
+ * (0 when the user has no Inbox access).
  * Refreshes every minute, when the tab regains focus, and on `notifyInboxChanged()`.
  */
 export function useInboxUnreadCount(): number {
@@ -27,7 +28,7 @@ export function useInboxUnreadCount(): number {
     }
     try {
       const result = await InvoiceInboxService.GetList({
-        status: "Unread",
+        status: "New",
         locationId: locationId > 0 ? locationId : undefined,
         page: 1,
         pageSize: 1,

@@ -26,8 +26,8 @@ const PAGE_SIZE = 200;
 
 const STATUS_OPTIONS = [
   { value: "All", label: "All" },
-  { value: "Open", label: "To review" },
-  { value: "Unread", label: "Unread" },
+  { value: "New", label: "New" },
+  { value: "Extracted", label: "To review" },
   { value: "Converted", label: "Converted" },
   { value: "Discarded", label: "Discarded" },
 ];
@@ -72,22 +72,32 @@ const DEFAULT_HIDDEN_COLUMNS = [
   "fileName",
 ];
 
-const statusBadge = (status: string, isRead?: boolean) => {
+/** Same labels as the status filter: nothing extracted yet counts as New. */
+const isNewStatus = (status?: string) =>
+  status === "New" || status === "NoAttachment" || status === "Failed" || status === "Extracting";
+
+const statusBadge = (status: string) => {
   switch (status) {
     case "Extracted":
-      return <span className="badge badge-info">Extracted</span>;
+      return <span className="badge badge-info">To review</span>;
     case "New":
-      return isRead === false ? (
-        <span className="badge badge-warning">Unread</span>
-      ) : (
-        <span className="badge badge-secondary">Not extracted</span>
-      );
-    case "Extracting":
-      return <span className="badge badge-warning">Reading PDF…</span>;
-    case "Failed":
-      return <span className="badge badge-danger">Failed</span>;
     case "NoAttachment":
-      return <span className="badge badge-secondary">No attachment</span>;
+    case "Failed":
+    case "Extracting":
+      return (
+        <span
+          className="badge badge-warning"
+          title={
+            status === "NoAttachment"
+              ? "New · no PDF attachment"
+              : status === "Failed"
+                ? "New · the earlier extraction failed"
+                : undefined
+          }
+        >
+          New
+        </span>
+      );
     case "Converted":
       return <span className="badge badge-success">Converted</span>;
     case "Discarded":
@@ -240,7 +250,7 @@ const InvoiceInbox: React.FC = () => {
         render: (value: string, row: InvoiceInboxItem) => (
           <span
             className="inbox-cell-clip"
-            style={row.isRead === false ? { fontWeight: 700 } : undefined}
+            style={isNewStatus(row.status) ? { fontWeight: 700 } : undefined}
           >
             {value || "(no subject)"}
           </span>
@@ -294,7 +304,7 @@ const InvoiceInbox: React.FC = () => {
 
           return (
             <span className="inbox-status-cell" title={row.failureReason || undefined}>
-              {statusBadge(value, row.isRead)}
+              {statusBadge(value)}
               {showConvertedLink && (
                 <button
                   type="button"
@@ -318,14 +328,15 @@ const InvoiceInbox: React.FC = () => {
     [formatCurrency, formatUtcToTimezone, history]
   );
 
-  const subtitle =
-    counts.open > 0
-      ? `${counts.open} to review${counts.unread ? ` · ${counts.unread} unread` : ""}${
-          counts.ready ? ` · ${counts.ready} extracted` : ""
-        }${counts.processing ? ` · ${counts.processing} being read` : ""}${
-          counts.failed ? ` · ${counts.failed} need attention` : ""
-        }`
+  const subtitle = (() => {
+    const parts = [
+      counts.unread ? `${counts.unread} new` : "",
+      counts.ready ? `${counts.ready} to review` : "",
+    ].filter(Boolean);
+    return parts.length > 0
+      ? parts.join(" · ")
       : "Customer and vendor documents received by email";
+  })();
 
   // Customer Invoice is hidden for now, so it is not listed even if the API still returns it.
   const visibleAddresses = (address?.addresses || []).filter(
@@ -375,7 +386,7 @@ const InvoiceInbox: React.FC = () => {
           },
         ]}
         emptyMessage={
-          status === "Open" || status === "All"
+          status === "All"
             ? "Nothing waiting. Documents emailed to your site's inbox addresses will appear here."
             : "No items found"
         }
