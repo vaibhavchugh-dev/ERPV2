@@ -8,9 +8,12 @@ import {
   faEnvelope,
   faFilePdf,
   faTrashAlt,
+  faWandMagicSparkles,
 } from "@fortawesome/free-solid-svg-icons";
 import {
+  convertedRouteFor,
   InboxDocumentType,
+  InboxExtractionSource,
   InvoiceInboxItemDetail,
   InvoiceInboxService,
 } from "../../Common/Services/InvoiceInboxService";
@@ -37,6 +40,7 @@ import {
   buildVendorInvoiceReview,
   buildVendorOrderReview,
   buildVendorQuotationReview,
+  DocumentExtractionService,
   type ExtractedVendorDraft,
   type VendorQuotationExtractionResult,
 } from "../../Common/DocumentExtraction";
@@ -64,6 +68,7 @@ import { confirmDiscardChanges, onBackdropClick } from "../../Common/Utils/dismi
 import { DOC_TYPE_META } from "./InvoiceInbox";
 import InboxJobOrderSelect from "./InboxJobOrderSelect";
 import { findByPart, matchJobOrders } from "./inboxLineLinking";
+import { buildEmailPdfFile, emailHasContent } from "./inboxEmailPdf";
 import "../../Common/Components/MasterSlideout/MasterSlideout.scss";
 import "./DirectVendorInvoiceSlideout.scss";
 import "./InvoiceInboxReviewSlideout.scss";
@@ -214,24 +219,6 @@ const draftsFromReview = (
         dueDate: "",
       };
     });
-
-const convertedRouteFor = (docType: InboxDocumentType, recordId: number): string => {
-  switch (docType) {
-    case "customerQuotation":
-      return `/quotations/customer?open=${recordId}`;
-    case "customerOrder":
-      return `/orders/customer?open=${recordId}`;
-    case "customerInvoice":
-      return `/orders/customer-invoices?open=${recordId}`;
-    case "vendorQuotation":
-      return `/quotations/vendor?open=${recordId}`;
-    case "vendorOrder":
-      return `/purchasing/vendor-orders?open=${recordId}`;
-    case "vendorInvoice":
-    default:
-      return `/purchasing/vendor-invoices?open=${recordId}`;
-  }
-};
 
 const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
   itemId,
@@ -477,6 +464,263 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
     []
   );
 
+  // ---- Manual extraction: from the email (subject + body) or from the PDF attachment ----
+  type ApplyOptions = {
+    /** Only fill header fields that are still blank (used for a second source). */
+    fillOnly: boolean;
+    /** What to do with lines when the form already has some. */
+    lines: "replace" | "append" | "keep";
+  };
+  type PendingMerge = {
+    source: InboxExtractionSource;
+    parsed: VendorQuotationExtractionResult;
+  };
+
+  const [extracting, setExtracting] = useState<InboxExtractionSource | null>(null);
+  const [extractedFrom, setExtractedFrom] = useState<Record<InboxExtractionSource, boolean>>({
+    attachment: false,
+    email: false,
+  });
+  const [pendingMerge, setPendingMerge] = useState<PendingMerge | null>(null);
+  const storedRef = useRef<Partial<Record<InboxExtractionSource, VendorQuotationExtractionResult>>>({});
+  const masterRef = useRef<{
+    vendors: PartyOption[];
+    customers: PartyOption[];
+    jobs: JobOrderMaster[];
+    terms: PaymentTermOption[];
+    companyExpenseId: number;
+  }>({ vendors: [], customers: [], jobs: [], terms: [], companyExpenseId: 0 });
+  const datesExtractedRef = useRef(false);
+  const defaultTaxRateRef = useRef(0);
+  // True once the list needs a refresh (item opened for the first time, or an extraction was saved).
+  const listDirtyRef = useRef(false);
+  const formRef = useRef({
+    partyId: 0,
+    docNumber: "",
+    refNumber: "",
+  });
+  formRef.current = { partyId, docNumber, refNumber };
+
+  const isRealTradeLine = (l: TradeLineDraft) =>
+    Boolean(
+      l.partNo.trim() || l.partName.trim() || l.productId || l.rawMaterialId || (parseFloat(l.unitPrice) || 0) > 0
+    );
+  const isRealBillLine = (l: BillLineDraft) =>
+    Boolean(l.description.trim() || (parseFloat(l.amount) || 0) > 0);
+
+  const mergeLines = <T,>(
+    existing: T[],
+    incoming: T[],
+    isReal: (l: T) => boolean,
+    mode: ApplyOptions["lines"]
+  ): T[] => {
+    if (incoming.length === 0) return existing;
+    const existingReal = existing.filter(isReal);
+    if (mode === "replace" || existingReal.length === 0) return incoming;
+    if (mode === "keep") return existing;
+    return [...existingReal, ...incoming];
+  };
+
+  /** Maps an extraction result onto the form (same mappers as the on-page Import PDF). */
+  const applyExtraction = useCallback(
+    async (
+      dt: InboxDocumentType,
+      parsed: VendorQuotationExtractionResult,
+      opts: ApplyOptions,
+      fallbackName: string
+    ) => {
+      const master = masterRef.current;
+      const form = formRef.current;
+      const fill = opts.fillOnly;
+      const canSet = (current: string) => !fill || !current.trim();
+      const customerSide =
+        dt === "customerQuotation" || dt === "customerOrder" || dt === "customerInvoice";
+      const keepDates = fill && datesExtractedRef.current;
+      const setDates = (orderDate: string | undefined, due: string | undefined) => {
+        if (keepDates) return;
+        const effective = orderDate || todayIsoInTenantTimezone();
+        if (orderDate) setDocDate(orderDate);
+        setDueDate(due || addDaysToIsoDate(effective, 30));
+        if (orderDate || due) datesExtractedRef.current = true;
+      };
+
+      if (dt === "vendorInvoice") {
+        const review = buildVendorInvoiceReview(
+          parsed,
+          master.vendors.map((v) => ({
+            vendor_id: v.id,
+            company_name: v.name,
+            vendorcode: v.code,
+          }))
+        );
+        const mapped = applyDirectVendorInvoiceImport({
+          currentLines: [],
+          review,
+          mode: "override",
+          defaultAccountId: master.companyExpenseId,
+          newLineKey,
+        });
+
+        let incoming = mapped.lines;
+        if (mapped.invoiceNo && canSet(form.docNumber)) setDocNumber(mapped.invoiceNo);
+        const effectiveDate = mapped.invoiceDate || todayIsoInTenantTimezone();
+        setDates(mapped.invoiceDate, mapped.dueDate);
+        if (!fill) {
+          if (mapped.taxRate !== undefined) setTaxRate(mapped.taxRate);
+          if (mapped.hasExtractedTax && mapped.taxAmount !== undefined) {
+            setTaxAmountManual(true);
+            setTaxAmount(mapped.taxAmount);
+          }
+          if (mapped.freightCharge !== undefined) setFreightCharge(mapped.freightCharge);
+          setExtractedTotal(mapped.extractedTotal);
+        }
+
+        if (review.matchedVendorId > 0 && (!fill || form.partyId <= 0)) {
+          setPartyId(review.matchedVendorId);
+          setUnmatchedVendorDraft(null);
+          setUnmatchedPartyHint("");
+          const vendorExpenseId = await applyVendorDefaults(
+            review.matchedVendorId,
+            master.terms,
+            master.companyExpenseId,
+            { preserveDueDate: keepDates || Boolean(mapped.dueDate), fromInvoiceDate: effectiveDate }
+          );
+          if (vendorExpenseId > 0) {
+            incoming = incoming.map((line) =>
+              line.accountId === 0 || line.accountId === master.companyExpenseId
+                ? { ...line, accountId: vendorExpenseId }
+                : line
+            );
+          }
+        } else if (
+          review.matchedVendorId <= 0 &&
+          form.partyId <= 0 &&
+          (review.extractedVendorDraft || review.vendorNameHint)
+        ) {
+          setUnmatchedVendorDraft(
+            review.extractedVendorDraft || {
+              company_name: review.vendorNameHint.split(",")[0]?.trim() || "",
+              email: "",
+              phone_number: "",
+              address: "",
+              apartment: "",
+              City: "",
+              states: "",
+              zipcode: "",
+              country: "US",
+              shippingaddress: "",
+              shippingApartment: "",
+              shippingCity: "",
+              shippingStates: "",
+              shippingZipCode: "",
+              shippingCountry: "",
+              contactFirstName: "",
+              contactLastName: "",
+              contactEmail: "",
+              contactPhone: "",
+            }
+          );
+          setUnmatchedPartyHint(review.vendorNameHint || fallbackName);
+        }
+        setBillLines((prev) => mergeLines(prev, incoming, isRealBillLine, opts.lines));
+        return;
+      }
+
+      if (customerSide) {
+        const review = buildCustomerDocumentReview(
+          parsed,
+          master.customers.map((c) => ({
+            customer_id: c.id,
+            company_name: c.name,
+            customercode: c.code,
+          }))
+        );
+        if (review.matchedCustomerId > 0 && (!fill || form.partyId <= 0)) {
+          setPartyId(review.matchedCustomerId);
+          setUnmatchedPartyHint("");
+        } else if (review.matchedCustomerId <= 0 && form.partyId <= 0 && (review.customerNameHint || fallbackName)) {
+          setUnmatchedPartyHint(review.customerNameHint || fallbackName);
+        }
+        setDates(review.orderDate, review.dueDate);
+        const docNo = (
+          parsed.invoiceNumber || parsed.poNumber || parsed.quotationNumber || review.customerPoNumber || ""
+        ).trim();
+        if (canSet(form.docNumber)) setDocNumber(docNo);
+        const ref = (parsed.quotationNumber || review.customerPoNumber || "").trim();
+        if (canSet(form.refNumber)) setRefNumber(ref);
+        if (!fill) {
+          if (typeof parsed.taxRate === "number") setTaxRate(parsed.taxRate);
+          if (typeof parsed.taxAmount === "number") {
+            setTaxAmountManual(true);
+            setTaxAmount(parsed.taxAmount);
+          }
+          if (typeof parsed.freightCharge === "number") setFreightCharge(parsed.freightCharge);
+          if (typeof parsed.totalAmount === "number" && parsed.totalAmount > 0) {
+            setExtractedTotal(parsed.totalAmount);
+          }
+        }
+        const mapped = draftsFromReview(review.lines, null);
+        const linked = await linkTradeLines(mapped, "customer", 0);
+        setTradeLines((prev) => mergeLines(prev, linked, isRealTradeLine, opts.lines));
+        return;
+      }
+
+      // vendorQuotation or vendorOrder
+      const candidates = master.vendors.map((v) => ({
+        vendor_id: v.id,
+        company_name: v.name,
+        vendorcode: v.code,
+      }));
+      const review =
+        dt === "vendorOrder"
+          ? buildVendorOrderReview(parsed, candidates)
+          : buildVendorQuotationReview(parsed, candidates);
+
+      let vendorIdForLink = form.partyId;
+      if (review.matchedVendorId > 0 && (!fill || form.partyId <= 0)) {
+        vendorIdForLink = review.matchedVendorId;
+        setPartyId(review.matchedVendorId);
+        setUnmatchedVendorDraft(null);
+        setUnmatchedPartyHint("");
+      } else if (
+        review.matchedVendorId <= 0 &&
+        form.partyId <= 0 &&
+        (review.extractedVendorDraft || review.vendorNameHint)
+      ) {
+        setUnmatchedVendorDraft(review.extractedVendorDraft);
+        setUnmatchedPartyHint(review.vendorNameHint || fallbackName);
+      }
+      setDates(review.orderDate, review.dueDate);
+      const docNo = (parsed.poNumber || parsed.quotationNumber || review.vendorPoNumber || "").trim();
+      if (canSet(form.docNumber)) setDocNumber(docNo);
+      const ref = (parsed.quotationNumber || parsed.poNumber || "").trim();
+      if (canSet(form.refNumber)) setRefNumber(ref);
+      if (!fill && typeof parsed.totalAmount === "number" && parsed.totalAmount > 0) {
+        setExtractedTotal(parsed.totalAmount);
+      }
+      const mapped = draftsFromReview(review.lines, master.jobs);
+      const linked = await linkTradeLines(mapped, "vendor", vendorIdForLink);
+      setTradeLines((prev) => mergeLines(prev, linked, isRealTradeLine, opts.lines));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [applyVendorDefaults, linkTradeLines]
+  );
+
+  const runApply = useCallback(
+    async (
+      dt: InboxDocumentType,
+      source: InboxExtractionSource,
+      parsed: VendorQuotationExtractionResult,
+      opts: ApplyOptions,
+      fallbackName: string
+    ) => {
+      await applyExtraction(dt, parsed, opts, fallbackName);
+      storedRef.current[source] = parsed;
+      setExtractedFrom((prev) => ({ ...prev, [source]: true }));
+    },
+    [applyExtraction]
+  );
+
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
@@ -492,6 +736,12 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
         if (cancelled) return;
         setItem(detail);
         setLeftTab("email");
+
+        // Opening an item marks it read; the list refreshes when this screen closes.
+        if (detail.isRead === false) {
+          listDirtyRef.current = true;
+          InvoiceInboxService.MarkRead(itemId).catch(() => undefined);
+        }
 
         if (detail.hasFile) {
           InvoiceInboxService.GetFile(itemId)
@@ -512,15 +762,7 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
         const customerSide =
           dt === "customerQuotation" || dt === "customerOrder" || dt === "customerInvoice";
 
-        let parsed: VendorQuotationExtractionResult | null = null;
-        if (detail.extractionJson) {
-          try {
-            parsed = JSON.parse(detail.extractionJson) as VendorQuotationExtractionResult;
-          } catch {
-            toast.info("The extracted data could not be read. Enter details manually.");
-          }
-        }
-
+        // Master data the extraction mappers match against.
         if (dt === "vendorInvoice") {
           const [vendorList, accounts, settings] = await Promise.all([
             loadVendors(),
@@ -541,7 +783,8 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
 
           const companyExpenseId = Number(settings?.defaultExpenseAccountId) || 0;
           setDefaultExpenseAccountId(companyExpenseId);
-          setTaxRate(Number(settings?.taxRate) || 0);
+          defaultTaxRateRef.current = Number(settings?.taxRate) || 0;
+          setTaxRate(defaultTaxRateRef.current);
 
           const terms: PaymentTermOption[] = (settings?.paymentTerms || [])
             .filter((t: any) => t.isActive !== false)
@@ -552,122 +795,18 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
             }))
             .filter((t: PaymentTermOption) => t.id > 0);
           setPaymentTerms(terms);
-
-          let startLines: BillLineDraft[] = [emptyBillLine(companyExpenseId)];
-          if (parsed) {
-            const review = buildVendorInvoiceReview(
-              parsed,
-              vendorList.map((v) => ({
-                vendor_id: v.id,
-                company_name: v.name,
-                vendorcode: v.code,
-              }))
-            );
-            const mapped = applyDirectVendorInvoiceImport({
-              currentLines: [],
-              review,
-              mode: "override",
-              defaultAccountId: companyExpenseId,
-              newLineKey,
-            });
-
-            startLines = mapped.lines;
-            if (mapped.invoiceNo) setDocNumber(mapped.invoiceNo);
-            const effectiveDate = mapped.invoiceDate || todayIsoInTenantTimezone();
-            if (mapped.invoiceDate) setDocDate(mapped.invoiceDate);
-            setDueDate(mapped.dueDate || addDaysToIsoDate(effectiveDate, 30));
-            if (mapped.taxRate !== undefined) setTaxRate(mapped.taxRate);
-            if (mapped.hasExtractedTax && mapped.taxAmount !== undefined) {
-              setTaxAmountManual(true);
-              setTaxAmount(mapped.taxAmount);
-            }
-            if (mapped.freightCharge !== undefined) setFreightCharge(mapped.freightCharge);
-            setExtractedTotal(mapped.extractedTotal);
-
-            if (review.matchedVendorId > 0) {
-              setPartyId(review.matchedVendorId);
-              const vendorExpenseId = await applyVendorDefaults(
-                review.matchedVendorId,
-                terms,
-                companyExpenseId,
-                { preserveDueDate: Boolean(mapped.dueDate), fromInvoiceDate: effectiveDate }
-              );
-              if (vendorExpenseId > 0) {
-                startLines = startLines.map((line) =>
-                  line.accountId === 0 || line.accountId === companyExpenseId
-                    ? { ...line, accountId: vendorExpenseId }
-                    : line
-                );
-              }
-            } else if (review.extractedVendorDraft || review.vendorNameHint) {
-              setUnmatchedVendorDraft(
-                review.extractedVendorDraft || {
-                  company_name: review.vendorNameHint.split(",")[0]?.trim() || "",
-                  email: "",
-                  phone_number: "",
-                  address: "",
-                  apartment: "",
-                  City: "",
-                  states: "",
-                  zipcode: "",
-                  country: "US",
-                  shippingaddress: "",
-                  shippingApartment: "",
-                  shippingCity: "",
-                  shippingStates: "",
-                  shippingZipCode: "",
-                  shippingCountry: "",
-                  contactFirstName: "",
-                  contactLastName: "",
-                  contactEmail: "",
-                  contactPhone: "",
-                }
-              );
-              setUnmatchedPartyHint(review.vendorNameHint || detail.extractedVendorName || "");
-            }
-          }
-          if (!cancelled) setBillLines(startLines);
+          masterRef.current = {
+            ...masterRef.current,
+            vendors: vendorList,
+            terms,
+            companyExpenseId,
+          };
+          setBillLines([emptyBillLine(companyExpenseId)]);
         } else if (customerSide) {
           const custList = await loadCustomers();
           if (cancelled) return;
-          let startLines: TradeLineDraft[] = [emptyTradeLine()];
-          if (parsed) {
-            const review = buildCustomerDocumentReview(
-              parsed,
-              custList.map((c) => ({
-                customer_id: c.id,
-                company_name: c.name,
-                customercode: c.code,
-              }))
-            );
-            if (review.matchedCustomerId > 0) {
-              setPartyId(review.matchedCustomerId);
-            } else if (review.customerNameHint || detail.extractedVendorName) {
-              setUnmatchedPartyHint(review.customerNameHint || detail.extractedVendorName || "");
-            }
-            const effectiveDate = review.orderDate || todayIsoInTenantTimezone();
-            if (review.orderDate) setDocDate(review.orderDate);
-            setDueDate(review.dueDate || addDaysToIsoDate(effectiveDate, 30));
-            setDocNumber(
-              (parsed.invoiceNumber || parsed.poNumber || parsed.quotationNumber || review.customerPoNumber || "").trim()
-            );
-            setRefNumber((parsed.quotationNumber || review.customerPoNumber || "").trim());
-            if (typeof parsed.taxRate === "number") setTaxRate(parsed.taxRate);
-            if (typeof parsed.taxAmount === "number") {
-              setTaxAmountManual(true);
-              setTaxAmount(parsed.taxAmount);
-            }
-            if (typeof parsed.freightCharge === "number") setFreightCharge(parsed.freightCharge);
-            if (typeof parsed.totalAmount === "number" && parsed.totalAmount > 0) {
-              setExtractedTotal(parsed.totalAmount);
-            }
-            const mapped = draftsFromReview(review.lines, null);
-            if (mapped.length > 0) startLines = mapped;
-          }
-          const linked = await linkTradeLines(startLines, "customer", 0);
-          if (!cancelled) setTradeLines(linked);
+          masterRef.current = { ...masterRef.current, customers: custList };
         } else {
-          // vendorQuotation or vendorOrder
           const [vendorList, jobs] = await Promise.all([
             loadVendors(),
             JobOrderService.GetJobOrders({ tenantid: tenantID })
@@ -676,39 +815,35 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
           ]);
           if (cancelled) return;
           setJobOrders(jobs);
-          let matchedVendorId = 0;
-          let startLines: TradeLineDraft[] = [emptyTradeLine()];
-          if (parsed) {
-            const candidates = vendorList.map((v) => ({
-              vendor_id: v.id,
-              company_name: v.name,
-              vendorcode: v.code,
-            }));
-            const review =
-              dt === "vendorOrder"
-                ? buildVendorOrderReview(parsed, candidates)
-                : buildVendorQuotationReview(parsed, candidates);
+          masterRef.current = { ...masterRef.current, vendors: vendorList, jobs };
+        }
 
-            if (review.matchedVendorId > 0) {
-              matchedVendorId = review.matchedVendorId;
-              setPartyId(review.matchedVendorId);
-            } else if (review.extractedVendorDraft || review.vendorNameHint) {
-              setUnmatchedVendorDraft(review.extractedVendorDraft);
-              setUnmatchedPartyHint(review.vendorNameHint || detail.extractedVendorName || "");
-            }
-            const effectiveDate = review.orderDate || todayIsoInTenantTimezone();
-            if (review.orderDate) setDocDate(review.orderDate);
-            setDueDate(review.dueDate || addDaysToIsoDate(effectiveDate, 30));
-            setDocNumber((parsed.poNumber || parsed.quotationNumber || review.vendorPoNumber || "").trim());
-            setRefNumber((parsed.quotationNumber || parsed.poNumber || "").trim());
-            if (typeof parsed.totalAmount === "number" && parsed.totalAmount > 0) {
-              setExtractedTotal(parsed.totalAmount);
-            }
-            const mapped = draftsFromReview(review.lines, jobs);
-            if (mapped.length > 0) startLines = mapped;
+        // Re-apply anything already extracted: the attachment first, then the email fills what is left.
+        const readStored = (json?: string | null): VendorQuotationExtractionResult | null => {
+          if (!json) return null;
+          try {
+            return JSON.parse(json) as VendorQuotationExtractionResult;
+          } catch {
+            toast.info("The extracted data could not be read. Enter details manually.");
+            return null;
           }
-          const linked = await linkTradeLines(startLines, "vendor", matchedVendorId);
-          if (!cancelled) setTradeLines(linked);
+        };
+        const stored: Array<[InboxExtractionSource, VendorQuotationExtractionResult | null]> = [
+          ["attachment", readStored(detail.extractionJson)],
+          ["email", readStored(detail.emailExtractionJson)],
+        ];
+        let first = true;
+        for (const [source, parsed] of stored) {
+          if (!parsed) continue;
+          await runApply(
+            dt,
+            source,
+            parsed,
+            first ? { fillOnly: false, lines: "replace" } : { fillOnly: true, lines: "keep" },
+            detail.extractedVendorName || ""
+          );
+          first = false;
+          if (cancelled) return;
         }
       } catch (error: any) {
         if (!cancelled) setLoadError(error?.message || "Failed to load this inbox item");
@@ -722,7 +857,7 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [itemId, loadVendors, loadCustomers, applyVendorDefaults, linkTradeLines]);
+  }, [itemId, loadVendors, loadCustomers, runApply]);
 
   const expenseAccounts = useMemo(() => {
     const expenseLike = coaAccounts.filter((a) => {
@@ -983,7 +1118,7 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
 
   const handleDismiss = () => {
     if (saving || busyAction) return;
-    if (confirmDiscardChanges(isDirty)) onClose(false);
+    if (confirmDiscardChanges(isDirty)) onClose(listDirtyRef.current);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1264,17 +1399,154 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
     onClose(true);
   };
 
-  const handleRetry = async () => {
-    if (!item || busyAction) return;
-    setBusyAction(true);
+  const handleExtract = async (source: InboxExtractionSource) => {
+    if (!item || readOnly || extracting || saving || busyAction) return;
+    if (source === "attachment" && !item.hasFile) return;
+
+    const sourceLabel = source === "email" ? "email text" : "attachment";
+    const other: InboxExtractionSource = source === "email" ? "attachment" : "email";
+    const alreadyThis = extractedFrom[source];
+    // A second, different source is merged (the user picks what happens to lines);
+    // anything else replaces the form, so ask first when the user has already typed something.
+    const willMerge = extractedFrom[other] && !alreadyThis;
+    if (
+      !willMerge &&
+      isDirty &&
+      !window.confirm(
+        `Extracting from the ${sourceLabel} will replace the details you have entered. Continue?`
+      )
+    ) {
+      return;
+    }
+
+    setExtracting(source);
     try {
-      await InvoiceInboxService.Retry(item.id);
-      toast.success("Queued for extraction. The list will update shortly.");
-      onClose(true);
+      let file: File;
+      if (source === "attachment") {
+        const blob = await InvoiceInboxService.GetFile(item.id);
+        file = new File([blob], item.fileName || "attachment.pdf", { type: "application/pdf" });
+      } else {
+        const email = {
+          fromLabel,
+          subject: item.subject,
+          receivedLabel: item.receivedUtc ? formatUtcToTimezone(item.receivedUtc) : "",
+          bodyText: item.bodyText,
+          bodyHtml: item.bodyHtml,
+        };
+        if (!emailHasContent(email)) {
+          toast.info("This email has no subject or text to extract from.");
+          return;
+        }
+        file = buildEmailPdfFile(email);
+      }
+
+      const outcome = await DocumentExtractionService.Extract(docType, file);
+      if (!outcome?.result) {
+        toast.warning(`Nothing could be extracted from the ${sourceLabel}.`);
+        return;
+      }
+
+      await InvoiceInboxService.SaveExtraction(item.id, source, outcome.result, outcome.provider);
+      listDirtyRef.current = true;
+      const json = JSON.stringify(outcome.result);
+      setItem((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "Extracted",
+              failureReason: null,
+              ...(source === "email"
+                ? { emailExtractionJson: json, emailExtractionProvider: outcome.provider }
+                : { extractionJson: json, extractionProvider: outcome.provider }),
+            }
+          : prev
+      );
+
+      const fallbackName = item.extractedVendorName || "";
+      if (willMerge) {
+        setPendingMerge({ source, parsed: outcome.result });
+      } else {
+        await runApply(
+          docType,
+          source,
+          outcome.result,
+          { fillOnly: false, lines: "replace" },
+          fallbackName
+        );
+        // Re-extracting one source must not drop what the other one provided.
+        const otherParsed = storedRef.current[other];
+        if (otherParsed) {
+          await runApply(
+            docType,
+            other,
+            otherParsed,
+            { fillOnly: true, lines: "keep" },
+            fallbackName
+          );
+        }
+        toast.success(`Extracted from the ${sourceLabel}. Verify every field before saving.`);
+      }
     } catch (error: any) {
-      toast.error(error.message || "Failed to retry extraction");
+      toast.error(error?.message || `Failed to extract from the ${sourceLabel}`);
     } finally {
-      setBusyAction(false);
+      setExtracting(null);
+    }
+  };
+
+  /** Back to a blank form (the saved extraction stays on the item and can be re-applied by extracting again). */
+  const handleClearForm = () => {
+    if (!item || readOnly || saving || busyAction || extracting) return;
+    if (!window.confirm("Clear all fields in this form? The email and attachment are not affected.")) {
+      return;
+    }
+    const today = todayIsoInTenantTimezone();
+    setPartyId(0);
+    setDocNumber("");
+    setRefNumber("");
+    setDocDate(today);
+    setDueDate(addDaysToIsoDate(today, 30));
+    setPaymentTermId(0);
+    setBuyerName("");
+    setQuotationNo("");
+    setShippingInstructions("");
+    setNotes("");
+    setTaxRate(defaultTaxRateRef.current);
+    setTaxAmount(0);
+    setTaxAmountManual(false);
+    setFreightCharge(0);
+    setBillLines([emptyBillLine(masterRef.current.companyExpenseId)]);
+    setTradeLines([emptyTradeLine()]);
+    setExtractedTotal(null);
+    setUnmatchedVendorDraft(null);
+    setUnmatchedPartyHint("");
+    setErrors({});
+    setIsDirty(false);
+    // Forget which sources were applied so the next extraction fills the blank form normally.
+    storedRef.current = {};
+    datesExtractedRef.current = false;
+    setExtractedFrom({ attachment: false, email: false });
+  };
+
+  const handleResolveMerge = async (lines: "append" | "replace" | "keep") => {
+    const pending = pendingMerge;
+    if (!pending || !item) return;
+    setPendingMerge(null);
+    setExtracting(pending.source);
+    try {
+      await runApply(
+        docType,
+        pending.source,
+        pending.parsed,
+        { fillOnly: true, lines },
+        item.extractedVendorName || ""
+      );
+      toast.success(
+        `Details from the ${pending.source === "email" ? "email text" : "attachment"} added where fields were empty.`
+      );
+    } catch (error: any) {
+      toast.error(error?.message || "Failed to apply the extracted details");
+    } finally {
+      setExtracting(null);
     }
   };
 
@@ -1563,19 +1835,27 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
     if (item.status === "Failed") {
       return {
         tone: "danger",
-        text: `Extraction failed: ${item.failureReason || "unknown error"}. You can retry, or enter the details manually.`,
+        text: `The earlier automatic extraction failed: ${item.failureReason || "unknown error"}. Use the extract buttons above, or enter the details manually.`,
       };
     }
-    if (item.status === "New" || item.status === "Extracting") {
+    if (item.status === "Extracting") {
       return {
         tone: "info",
-        text: "This PDF is still being read. Close and reopen in a moment to get the prefilled fields, or enter them manually.",
+        text: "An automatic extraction is still running. You can also extract from the email or attachment above.",
       };
     }
-    if (item.status === "NoAttachment") {
+    if (item.status === "New" && !extractedFrom.email && !extractedFrom.attachment) {
+      return {
+        tone: "info",
+        text: item.hasFile
+          ? "Nothing has been extracted yet. Use “Extract from email” or “Extract from attachment” above, or enter the details manually."
+          : "Nothing has been extracted yet. Use “Extract from email” above, or enter the details manually.",
+      };
+    }
+    if (item.status === "NoAttachment" && !extractedFrom.email) {
       return {
         tone: "warning",
-        text: "This email had no PDF attachment. You can still enter the details manually from the email text.",
+        text: "This email had no PDF attachment. Use “Extract from email” above, or enter the details manually.",
       };
     }
     return null;
@@ -1614,6 +1894,11 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
             <div className="inbox-review-title-row">
               <h2>Review {docMeta.label}</h2>
               <span className={`inbox-type-badge ${docMeta.tone}`}>{docMeta.short}</span>
+              {item?.status === "Converted" && item.convertedDocumentNo && (
+                <span className="badge badge-success">
+                  Converted · {item.convertedDocumentNo}
+                </span>
+              )}
             </div>
             {item && (
               <p className="direct-bill-subtitle">
@@ -1638,7 +1923,7 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
         ) : loadError ? (
           <div className="inbox-review-error" role="alert">
             <p>{loadError}</p>
-            <button type="button" className="btn-cancel" onClick={() => onClose(false)}>
+            <button type="button" className="btn-cancel" onClick={() => onClose(listDirtyRef.current)}>
               Close
             </button>
           </div>
@@ -1738,14 +2023,30 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
                   <div className="inbox-review-readonly">
                     {item.status === "Converted" ? (
                       <>
-                        <p>This email was already converted to a {docMeta.label}.</p>
+                        <p>
+                          This email was already converted to {docMeta.label}
+                          {item.convertedDocumentNo ? (
+                            <>
+                              {" "}
+                              <strong>{item.convertedDocumentNo}</strong>
+                            </>
+                          ) : null}
+                          .
+                        </p>
                         {convertedId > 0 ? (
                           <button
                             type="button"
                             className="btn-submit"
-                            onClick={() => history.push(convertedRouteFor(docType, convertedId))}
+                            onClick={() =>
+                              history.push(convertedRouteFor(docType, convertedId), {
+                                returnTo: PAGE_PATH,
+                              })
+                            }
                           >
-                            Open {docMeta.label}
+                            Open{" "}
+                            {item.convertedDocumentNo
+                              ? `${docMeta.label} (${item.convertedDocumentNo})`
+                              : docMeta.label}
                           </button>
                         ) : null}
                       </>
@@ -1755,15 +2056,69 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
                   </div>
                 ) : (
                   <>
+                    {item && (
+                      <div className="inbox-extract-bar">
+                        <div className="inbox-extract-actions">
+                          <button
+                            type="button"
+                            className="btn-submit"
+                            onClick={() => handleExtract("email")}
+                            disabled={!!extracting || saving || busyAction || !canAdd}
+                            title="Fill the form from the email subject and body"
+                          >
+                            <FontAwesomeIcon icon={faEnvelope} />
+                            {extracting === "email"
+                              ? "Extracting…"
+                              : extractedFrom.email
+                                ? "Re-extract from email"
+                                : "Extract from email"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-submit"
+                            onClick={() => handleExtract("attachment")}
+                            disabled={!!extracting || saving || busyAction || !canAdd || !item.hasFile}
+                            title={item.hasFile ? "Fill the form from the PDF attachment" : "This email has no PDF attachment"}
+                          >
+                            <FontAwesomeIcon icon={faFilePdf} />
+                            {extracting === "attachment"
+                              ? "Extracting…"
+                              : extractedFrom.attachment
+                                ? "Re-extract from attachment"
+                                : "Extract from attachment"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-cancel"
+                            onClick={handleClearForm}
+                            disabled={!!extracting || saving || busyAction || !canAdd}
+                            title="Reset every field in the form"
+                          >
+                            Clear form
+                          </button>
+                        </div>
+                        <span className="inbox-extract-label">
+                          <FontAwesomeIcon icon={faWandMagicSparkles} />
+                          AI-powered extraction
+                        </span>
+                      </div>
+                    )}
+
                     {statusNotice && (
                       <div className={`inbox-review-notice ${statusNotice.tone}`} role="status">
                         {statusNotice.text}
                       </div>
                     )}
 
-                    {item?.extractionProvider && item.status === "Extracted" && (
+                    {(extractedFrom.email || extractedFrom.attachment) && (
                       <div className="inbox-review-hint">
-                        Prefilled from the PDF ({docMeta.label}). Verify every field before saving.
+                        Prefilled from the{" "}
+                        {extractedFrom.email && extractedFrom.attachment
+                          ? "email and the PDF"
+                          : extractedFrom.email
+                            ? "email text"
+                            : "PDF"}{" "}
+                        ({docMeta.label}). Verify every field before saving.
                       </div>
                     )}
 
@@ -2381,20 +2736,6 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
                   Discard
                 </button>
               )}
-              {!readOnly &&
-                canAdd &&
-                item?.hasFile &&
-                (item.status === "Failed" || item.status === "Extracted") && (
-                  <button
-                    type="button"
-                    className="btn-cancel"
-                    onClick={handleRetry}
-                    disabled={saving || busyAction}
-                    title="Run the PDF extraction again"
-                  >
-                    Re-extract
-                  </button>
-                )}
               <div className="inbox-review-actions-spacer" />
               <button
                 type="button"
@@ -2405,12 +2746,41 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
                 {readOnly ? "Close" : "Cancel"}
               </button>
               {!readOnly && canAdd && (
-                <button type="submit" className="btn-submit" disabled={saving || busyAction}>
+                <button
+                  type="submit"
+                  className="btn-submit"
+                  disabled={saving || busyAction || !!extracting}
+                >
                   {submitLabel}
                 </button>
               )}
             </div>
           </form>
+        )}
+
+        {pendingMerge && (
+          <div className="inbox-merge-overlay" role="dialog" aria-modal="true">
+            <div className="inbox-merge-dialog">
+              <h3>
+                Add details from the {pendingMerge.source === "email" ? "email text" : "attachment"}
+              </h3>
+              <p>
+                Empty fields will be filled from the new extraction; fields you already have stay as
+                they are. What should happen to the line items?
+              </p>
+              <div className="inbox-merge-actions">
+                <button type="button" className="btn-submit" onClick={() => handleResolveMerge("append")}>
+                  Append new lines
+                </button>
+                <button type="button" className="btn-cancel" onClick={() => handleResolveMerge("replace")}>
+                  Replace my lines
+                </button>
+                <button type="button" className="btn-cancel" onClick={() => handleResolveMerge("keep")}>
+                  Keep my lines
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {showCreateVendor && (

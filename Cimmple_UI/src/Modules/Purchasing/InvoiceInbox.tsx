@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHistory } from "react-router-dom";
 import { toast } from "react-toastify";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCircleInfo } from "@fortawesome/free-solid-svg-icons";
 import MasterListPage, { ColumnConfig } from "../../Common/Components/MasterListPage/MasterListPage";
 import {
+  convertedRouteFor,
   InboxDocumentType,
   InvoiceInboxAddress,
   InvoiceInboxCounts,
@@ -12,6 +14,7 @@ import {
 } from "../../Common/Services/InvoiceInboxService";
 import { useActiveLocation } from "../../Common/Hooks/useActiveLocation";
 import { useFormatting } from "../../Common/Hooks/useFormatting";
+import { notifyInboxChanged } from "../../Common/Hooks/useInboxUnreadCount";
 import { useSiteListFilter } from "../../Common/Hooks/useSiteListFilter";
 import { onBackdropClick } from "../../Common/Utils/dismissGuard";
 import InvoiceInboxReviewSlideout from "./InvoiceInboxReviewSlideout";
@@ -22,13 +25,11 @@ const POLL_MS = 15000;
 const PAGE_SIZE = 200;
 
 const STATUS_OPTIONS = [
+  { value: "All", label: "All" },
   { value: "Open", label: "To review" },
-  { value: "Extracted", label: "Ready to review" },
-  { value: "Failed", label: "Failed" },
-  { value: "NoAttachment", label: "No attachment" },
+  { value: "Unread", label: "Unread" },
   { value: "Converted", label: "Converted" },
   { value: "Discarded", label: "Discarded" },
-  { value: "All", label: "All" },
 ];
 
 const DOC_TYPE_OPTIONS = [
@@ -56,6 +57,7 @@ export const DOC_TYPE_META: Record<
 
 const EMPTY_COUNTS: InvoiceInboxCounts = {
   open: 0,
+  unread: 0,
   ready: 0,
   processing: 0,
   failed: 0,
@@ -70,11 +72,16 @@ const DEFAULT_HIDDEN_COLUMNS = [
   "fileName",
 ];
 
-const statusBadge = (status: string) => {
+const statusBadge = (status: string, isRead?: boolean) => {
   switch (status) {
     case "Extracted":
-      return <span className="badge badge-info">Ready to review</span>;
+      return <span className="badge badge-info">Extracted</span>;
     case "New":
+      return isRead === false ? (
+        <span className="badge badge-warning">Unread</span>
+      ) : (
+        <span className="badge badge-secondary">Not extracted</span>
+      );
     case "Extracting":
       return <span className="badge badge-warning">Reading PDF…</span>;
     case "Failed":
@@ -107,6 +114,7 @@ const formatSize = (bytes: number) => {
 };
 
 const InvoiceInbox: React.FC = () => {
+  const history = useHistory();
   const { formatCurrency, formatUtcToTimezone } = useFormatting();
   const { locationId: workingSiteId } = useActiveLocation();
   const { locationIdParam, masterListFilter } = useSiteListFilter();
@@ -115,7 +123,7 @@ const InvoiceInbox: React.FC = () => {
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<InvoiceInboxCounts>(EMPTY_COUNTS);
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState("Open");
+  const [status, setStatus] = useState("All");
   const [documentType, setDocumentType] = useState("All");
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState(0);
@@ -202,7 +210,10 @@ const InvoiceInbox: React.FC = () => {
 
   const handleSlideoutClose = (refresh?: boolean) => {
     setSelectedId(0);
-    if (refresh) void load(true);
+    if (refresh) {
+      void load(true);
+      notifyInboxChanged();
+    }
   };
 
   const columns: ColumnConfig<InvoiceInboxItem>[] = useMemo(
@@ -226,7 +237,14 @@ const InvoiceInbox: React.FC = () => {
       {
         key: "subject",
         label: "Subject",
-        render: (value: string) => <span className="inbox-cell-clip">{value || "(no subject)"}</span>,
+        render: (value: string, row: InvoiceInboxItem) => (
+          <span
+            className="inbox-cell-clip"
+            style={row.isRead === false ? { fontWeight: 700 } : undefined}
+          >
+            {value || "(no subject)"}
+          </span>
+        ),
       },
       {
         key: "documentType",
@@ -266,19 +284,47 @@ const InvoiceInbox: React.FC = () => {
       {
         key: "status",
         label: "Status",
-        render: (value: string, row: InvoiceInboxItem) => (
-          <span title={row.failureReason || undefined}>{statusBadge(value)}</span>
-        ),
+        render: (value: string, row: InvoiceInboxItem) => {
+          const convertedId = row.convertedRecordId || row.vendorInvoiceId || 0;
+          const docNo = row.convertedDocumentNo?.trim();
+          const showConvertedLink = value === "Converted" && convertedId > 0;
+          const docMeta =
+            DOC_TYPE_META[(row.documentType as InboxDocumentType) || "vendorInvoice"] ||
+            DOC_TYPE_META.vendorInvoice;
+
+          return (
+            <span className="inbox-status-cell" title={row.failureReason || undefined}>
+              {statusBadge(value, row.isRead)}
+              {showConvertedLink && (
+                <button
+                  type="button"
+                  className="inbox-converted-doc-link"
+                  title={`Open ${docMeta.label}${docNo ? ` ${docNo}` : ""}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    history.push(convertedRouteFor(row.documentType || "vendorInvoice", convertedId), {
+                      returnTo: PAGE_PATH,
+                    });
+                  }}
+                >
+                  {docNo || `#${convertedId}`}
+                </button>
+              )}
+            </span>
+          );
+        },
       },
     ],
-    [formatCurrency, formatUtcToTimezone]
+    [formatCurrency, formatUtcToTimezone, history]
   );
 
   const subtitle =
     counts.open > 0
-      ? `${counts.open} to review${counts.ready ? ` · ${counts.ready} ready` : ""}${
-          counts.processing ? ` · ${counts.processing} being read` : ""
-        }${counts.failed ? ` · ${counts.failed} need attention` : ""}`
+      ? `${counts.open} to review${counts.unread ? ` · ${counts.unread} unread` : ""}${
+          counts.ready ? ` · ${counts.ready} extracted` : ""
+        }${counts.processing ? ` · ${counts.processing} being read` : ""}${
+          counts.failed ? ` · ${counts.failed} need attention` : ""
+        }`
       : "Customer and vendor documents received by email";
 
   // Customer Invoice is hidden for now, so it is not listed even if the API still returns it.
@@ -329,7 +375,7 @@ const InvoiceInbox: React.FC = () => {
           },
         ]}
         emptyMessage={
-          status === "Open"
+          status === "Open" || status === "All"
             ? "Nothing waiting. Documents emailed to your site's inbox addresses will appear here."
             : "No items found"
         }

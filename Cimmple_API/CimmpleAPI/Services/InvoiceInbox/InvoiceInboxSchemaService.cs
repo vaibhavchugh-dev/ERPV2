@@ -85,6 +85,31 @@ BEGIN
     ALTER TABLE CimmpleFlow.InvoiceInboxItem
         ADD [ConvertedRecordId] int NULL;
 END
+
+IF COL_LENGTH(N'CimmpleFlow.InvoiceInboxItem', N'EmailExtractionJson') IS NULL
+BEGIN
+    ALTER TABLE CimmpleFlow.InvoiceInboxItem
+        ADD [EmailExtractionJson] nvarchar(max) NULL;
+END
+
+IF COL_LENGTH(N'CimmpleFlow.InvoiceInboxItem', N'EmailExtractionProvider') IS NULL
+BEGIN
+    ALTER TABLE CimmpleFlow.InvoiceInboxItem
+        ADD [EmailExtractionProvider] nvarchar(50) NULL;
+END
+
+-- Existing rows count as already read; only items received after this change start unread.
+IF COL_LENGTH(N'CimmpleFlow.InvoiceInboxItem', N'IsRead') IS NULL
+BEGIN
+    ALTER TABLE CimmpleFlow.InvoiceInboxItem
+        ADD [IsRead] bit NOT NULL CONSTRAINT [DF_InvoiceInboxItem_IsRead] DEFAULT 1;
+END
+
+IF COL_LENGTH(N'CimmpleFlow.InvoiceInboxItem', N'ReadUtc') IS NULL
+BEGIN
+    ALTER TABLE CimmpleFlow.InvoiceInboxItem
+        ADD [ReadUtc] datetime2 NULL;
+END
 ");
                 Volatile.Write(ref _ensured, 1);
             }

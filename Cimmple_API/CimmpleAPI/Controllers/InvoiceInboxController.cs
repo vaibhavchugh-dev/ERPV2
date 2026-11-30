@@ -160,15 +160,19 @@ namespace CimmpleAPI.Controllers
                 InvoiceInboxItem.StatusFailed, InvoiceInboxItem.StatusNoAttachment
             };
 
+            var unreadCount = await scoped.CountAsync(x => !x.IsRead && openStatuses.Contains(x.Status), ct);
+
             var filtered = scoped;
             var wanted = (status ?? "Open").Trim();
             if (wanted.Equals("Open", StringComparison.OrdinalIgnoreCase))
                 filtered = filtered.Where(x => openStatuses.Contains(x.Status));
+            else if (wanted.Equals("Unread", StringComparison.OrdinalIgnoreCase))
+                filtered = filtered.Where(x => !x.IsRead && openStatuses.Contains(x.Status));
             else if (!wanted.Equals("All", StringComparison.OrdinalIgnoreCase))
                 filtered = filtered.Where(x => x.Status == wanted);
 
             var total = await filtered.CountAsync(ct);
-            var items = await filtered
+            var rawItems = await filtered
                 .OrderByDescending(x => x.ReceivedUtc)
                 .ThenByDescending(x => x.Id)
                 .Skip((page - 1) * pageSize)
@@ -185,6 +189,9 @@ namespace CimmpleAPI.Controllers
                     fileSize = x.FileSize,
                     hasFile = x.BlobName != null,
                     status = x.Status,
+                    isRead = x.IsRead,
+                    hasAttachmentExtraction = x.ExtractionJson != null,
+                    hasEmailExtraction = x.EmailExtractionJson != null,
                     extractedVendorName = x.ExtractedVendorName,
                     extractedInvoiceNo = x.ExtractedInvoiceNo,
                     extractedTotal = x.ExtractedTotal,
@@ -194,6 +201,52 @@ namespace CimmpleAPI.Controllers
                     convertedRecordId = x.ConvertedRecordId ?? x.VendorInvoiceId
                 })
                 .ToListAsync(ct);
+
+            var convertedDocNos = await ResolveConvertedDocNosAsync(
+                tenantId,
+                rawItems
+                    .Where(x => x.status == InvoiceInboxItem.StatusConverted && (x.convertedRecordId ?? 0) > 0)
+                    .Select(x => (
+                        DocType: string.IsNullOrWhiteSpace(x.documentType) ? InvoiceInboxItem.DocTypeVendorInvoice : x.documentType,
+                        RecordId: x.convertedRecordId!.Value)),
+                ct);
+
+            var items = rawItems.Select(x =>
+            {
+                string? docNo = null;
+                if (x.status == InvoiceInboxItem.StatusConverted && (x.convertedRecordId ?? 0) > 0)
+                {
+                    var key = (
+                        string.IsNullOrWhiteSpace(x.documentType) ? InvoiceInboxItem.DocTypeVendorInvoice : x.documentType,
+                        x.convertedRecordId!.Value);
+                    convertedDocNos.TryGetValue(key, out docNo);
+                }
+
+                return new
+                {
+                    x.id,
+                    x.locationId,
+                    x.documentType,
+                    x.fromName,
+                    x.fromEmail,
+                    x.subject,
+                    x.fileName,
+                    x.fileSize,
+                    x.hasFile,
+                    x.status,
+                    x.isRead,
+                    x.hasAttachmentExtraction,
+                    x.hasEmailExtraction,
+                    x.extractedVendorName,
+                    x.extractedInvoiceNo,
+                    x.extractedTotal,
+                    x.failureReason,
+                    x.receivedUtc,
+                    x.vendorInvoiceId,
+                    x.convertedRecordId,
+                    convertedDocumentNo = docNo
+                };
+            }).ToList();
 
             return Ok(new
             {
@@ -207,7 +260,8 @@ namespace CimmpleAPI.Controllers
                     {
                         open = Count(openStatuses),
                         ready = Count(InvoiceInboxItem.StatusExtracted),
-                        processing = Count(InvoiceInboxItem.StatusNew, InvoiceInboxItem.StatusExtracting),
+                        unread = unreadCount,
+                        processing = Count(InvoiceInboxItem.StatusExtracting),
                         failed = Count(InvoiceInboxItem.StatusFailed, InvoiceInboxItem.StatusNoAttachment),
                         converted = Count(InvoiceInboxItem.StatusConverted),
                         discarded = Count(InvoiceInboxItem.StatusDiscarded)
@@ -221,6 +275,20 @@ namespace CimmpleAPI.Controllers
         {
             var (item, error) = await LoadAccessibleAsync(id, tracking: false, ct);
             if (item == null) return error!;
+
+            var convertedId = item.ConvertedRecordId ?? item.VendorInvoiceId;
+            string? convertedDocNo = null;
+            if (item.Status == InvoiceInboxItem.StatusConverted && (convertedId ?? 0) > 0)
+            {
+                var docType = string.IsNullOrWhiteSpace(item.DocumentType)
+                    ? InvoiceInboxItem.DocTypeVendorInvoice
+                    : item.DocumentType;
+                var map = await ResolveConvertedDocNosAsync(
+                    item.TenantId,
+                    new[] { (docType, convertedId!.Value) },
+                    ct);
+                map.TryGetValue((docType, convertedId.Value), out convertedDocNo);
+            }
 
             return Ok(new
             {
@@ -238,15 +306,21 @@ namespace CimmpleAPI.Controllers
                     fileSize = item.FileSize,
                     hasFile = item.BlobName != null,
                     status = item.Status,
+                    isRead = item.IsRead,
                     extractionJson = item.ExtractionJson,
                     extractionProvider = item.ExtractionProvider,
+                    emailExtractionJson = item.EmailExtractionJson,
+                    emailExtractionProvider = item.EmailExtractionProvider,
+                    hasAttachmentExtraction = item.ExtractionJson != null,
+                    hasEmailExtraction = item.EmailExtractionJson != null,
                     extractedVendorName = item.ExtractedVendorName,
                     extractedInvoiceNo = item.ExtractedInvoiceNo,
                     extractedTotal = item.ExtractedTotal,
                     failureReason = item.FailureReason,
                     receivedUtc = item.ReceivedUtc,
                     vendorInvoiceId = item.VendorInvoiceId,
-                    convertedRecordId = item.ConvertedRecordId ?? item.VendorInvoiceId
+                    convertedRecordId = convertedId,
+                    convertedDocumentNo = convertedDocNo
                 }
             });
         }
@@ -336,6 +410,110 @@ namespace CimmpleAPI.Controllers
             await _context.SaveChangesAsync(ct);
 
             return Ok(new { result = new { message = "Marked as converted." } });
+        }
+
+        /// <summary>Marks the item as read (called when the review screen opens it).</summary>
+        [HttpPost("MarkRead/{id:int}")]
+        public async Task<IActionResult> MarkRead(int id, CancellationToken ct)
+        {
+            var (item, error) = await LoadAccessibleAsync(id, tracking: false, ct);
+            if (item == null) return error!;
+
+            if (!item.IsRead)
+            {
+                var now = DateTime.UtcNow;
+                await _context.InvoiceInboxItems
+                    .Where(x => x.Id == id && x.TenantId == item.TenantId && !x.IsRead)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(x => x.IsRead, true)
+                        .SetProperty(x => x.ReadUtc, now), ct);
+            }
+
+            return Ok(new { result = new { message = "Marked as read." } });
+        }
+
+        public class SaveExtractionRequest
+        {
+            /// <summary>"attachment" (the PDF) or "email" (subject + body).</summary>
+            public string Source { get; set; } = "attachment";
+
+            /// <summary>The raw extraction result returned by <c>/api/DocumentExtraction/Extract</c>.</summary>
+            public System.Text.Json.JsonElement Result { get; set; }
+
+            public string? Provider { get; set; }
+        }
+
+        /// <summary>
+        /// Records a manual extraction run from the review screen: stores the result for the chosen source,
+        /// moves the item to <c>Extracted</c>, and refreshes the party / document no. / total shown in the list.
+        /// </summary>
+        [HttpPost("SaveExtraction/{id:int}")]
+        public async Task<IActionResult> SaveExtraction(int id, [FromBody] SaveExtractionRequest? request, CancellationToken ct)
+        {
+            var (item, error) = await LoadAccessibleAsync(id, tracking: true, ct);
+            if (item == null) return error!;
+
+            if (request == null || request.Result.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return BadRequest(new { message = "An extraction result is required." });
+
+            if (item.Status == InvoiceInboxItem.StatusConverted || item.Status == InvoiceInboxItem.StatusDiscarded)
+                return BadRequest(new { message = "This item can no longer be extracted." });
+
+            var source = (request.Source ?? "").Trim().ToLowerInvariant();
+            if (source != "attachment" && source != "email")
+                return BadRequest(new { message = "Source must be 'attachment' or 'email'." });
+            if (source == "attachment" && string.IsNullOrWhiteSpace(item.BlobName))
+                return BadRequest(new { message = "This item has no attachment." });
+
+            var json = request.Result.GetRawText();
+            var provider = string.IsNullOrWhiteSpace(request.Provider) ? null : request.Provider.Trim();
+            if (provider != null && provider.Length > 50) provider = provider[..50];
+
+            if (source == "email")
+            {
+                item.EmailExtractionJson = json;
+                item.EmailExtractionProvider = provider;
+            }
+            else
+            {
+                item.ExtractionJson = json;
+                item.ExtractionProvider = provider;
+            }
+
+            // Keep the list summary (party / doc no / total) in step with whatever was just extracted.
+            try
+            {
+                var dto = System.Text.Json.JsonSerializer.Deserialize<CimmpleAPI.Data.Dtos.VendorQuotationExtractionDto>(
+                    json, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+                if (dto != null)
+                {
+                    var docKind = Services.DocumentExtraction.DocumentExtractionKinds.IsKnown(item.DocumentType)
+                        ? item.DocumentType
+                        : Services.DocumentExtraction.DocumentExtractionKinds.VendorInvoice;
+                    var (party, docNo, total) = InvoiceInboxExtractionService.Summarize(dto, docKind);
+                    if (!string.IsNullOrWhiteSpace(party)) item.ExtractedVendorName = party.Length > 300 ? party[..300] : party;
+                    if (!string.IsNullOrWhiteSpace(docNo)) item.ExtractedInvoiceNo = docNo.Length > 100 ? docNo[..100] : docNo;
+                    if (total != null) item.ExtractedTotal = total;
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // The raw JSON is still stored; only the list summary is skipped.
+            }
+
+            var now = DateTime.UtcNow;
+            item.Status = InvoiceInboxItem.StatusExtracted;
+            item.FailureReason = null;
+            item.ProcessedUtc = now;
+            item.LockedUntilUtc = null;
+            if (!item.IsRead)
+            {
+                item.IsRead = true;
+                item.ReadUtc = now;
+            }
+
+            await _context.SaveChangesAsync(ct);
+            return Ok(new { result = new { message = "Extraction saved." } });
         }
 
         /// <summary>Re-run extraction for a Failed (or already Extracted) item.</summary>
@@ -430,6 +608,109 @@ namespace CimmpleAPI.Controllers
                 return (null, StatusCode(403, new { message = "You do not have access to this location." }));
 
             return (item, null);
+        }
+
+        private static string FormatSequenceDocNo(string prefix, int poNumber)
+        {
+            if (poNumber <= 0) return string.Empty;
+            var display = poNumber < 1000 ? poNumber + 999 : poNumber;
+            return $"{prefix}#{display}";
+        }
+
+        private async Task<Dictionary<(string DocType, int RecordId), string>> ResolveConvertedDocNosAsync(
+            int tenantId,
+            IEnumerable<(string DocType, int RecordId)> refs,
+            CancellationToken ct)
+        {
+            var result = new Dictionary<(string DocType, int RecordId), string>();
+            var grouped = refs
+                .Where(r => r.RecordId > 0)
+                .Distinct()
+                .GroupBy(r => r.DocType, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var group in grouped)
+            {
+                var ids = group.Select(g => g.RecordId).Distinct().ToList();
+                if (ids.Count == 0) continue;
+
+                var docType = group.Key;
+                if (docType.Equals(InvoiceInboxItem.DocTypeVendorInvoice, StringComparison.OrdinalIgnoreCase))
+                {
+                    var rows = await _context.VendorInvoiceMaster.AsNoTracking()
+                        .Where(v => v.TenantId == tenantId && ids.Contains(v.Id))
+                        .Select(v => new { v.Id, v.InvoiceNo })
+                        .ToListAsync(ct);
+                    foreach (var r in rows)
+                    {
+                        if (!string.IsNullOrWhiteSpace(r.InvoiceNo))
+                            result[(docType, r.Id)] = r.InvoiceNo.Trim();
+                    }
+                }
+                else if (docType.Equals(InvoiceInboxItem.DocTypeVendorOrder, StringComparison.OrdinalIgnoreCase))
+                {
+                    var rows = await _context.VendorOrders.AsNoTracking()
+                        .Where(v => v.Tenantid == tenantId && ids.Contains(v.OrderID))
+                        .Select(v => new { v.OrderID, v.PONumber })
+                        .ToListAsync(ct);
+                    foreach (var r in rows)
+                    {
+                        var label = FormatSequenceDocNo("VO", r.PONumber);
+                        if (!string.IsNullOrEmpty(label)) result[(docType, r.OrderID)] = label;
+                    }
+                }
+                else if (docType.Equals(InvoiceInboxItem.DocTypeVendorQuotation, StringComparison.OrdinalIgnoreCase))
+                {
+                    var rows = await _context.VendorQuotations.AsNoTracking()
+                        .Where(v => v.Tenantid == tenantId && ids.Contains(v.OrderID))
+                        .Select(v => new { v.OrderID, v.PONumber })
+                        .ToListAsync(ct);
+                    foreach (var r in rows)
+                    {
+                        var label = FormatSequenceDocNo("VQ", r.PONumber);
+                        if (!string.IsNullOrEmpty(label)) result[(docType, r.OrderID)] = label;
+                    }
+                }
+                else if (docType.Equals(InvoiceInboxItem.DocTypeCustomerOrder, StringComparison.OrdinalIgnoreCase))
+                {
+                    var rows = await _context.CustomerOrder.AsNoTracking()
+                        .Where(v => v.Tenantid == tenantId && ids.Contains(v.OrderID))
+                        .Select(v => new { v.OrderID, v.PONumber })
+                        .ToListAsync(ct);
+                    foreach (var r in rows)
+                    {
+                        var label = FormatSequenceDocNo("CO", r.PONumber);
+                        if (!string.IsNullOrEmpty(label)) result[(docType, r.OrderID)] = label;
+                    }
+                }
+                else if (docType.Equals(InvoiceInboxItem.DocTypeCustomerQuotation, StringComparison.OrdinalIgnoreCase))
+                {
+                    var rows = await _context.QuotationOrder.AsNoTracking()
+                        .Where(v => v.Tenantid == tenantId && ids.Contains(v.OrderID))
+                        .Select(v => new { v.OrderID, v.PONumber })
+                        .ToListAsync(ct);
+                    foreach (var r in rows)
+                    {
+                        var label = FormatSequenceDocNo("CQ", r.PONumber);
+                        if (!string.IsNullOrEmpty(label)) result[(docType, r.OrderID)] = label;
+                    }
+                }
+                else if (docType.Equals(InvoiceInboxItem.DocTypeCustomerInvoice, StringComparison.OrdinalIgnoreCase))
+                {
+                    var rows = await _context.InvoiceMaster.AsNoTracking()
+                        .Where(v => v.TenantId == tenantId && ids.Contains(v.Id))
+                        .Select(v => new { v.Id, v.PrefixInvoiceNo, v.InvoiceNo })
+                        .ToListAsync(ct);
+                    foreach (var r in rows)
+                    {
+                        var label = !string.IsNullOrWhiteSpace(r.PrefixInvoiceNo)
+                            ? r.PrefixInvoiceNo.Trim()
+                            : (r.InvoiceNo > 0 ? r.InvoiceNo.ToString() : string.Empty);
+                        if (!string.IsNullOrEmpty(label)) result[(docType, r.Id)] = label;
+                    }
+                }
+            }
+
+            return result;
         }
     }
 }

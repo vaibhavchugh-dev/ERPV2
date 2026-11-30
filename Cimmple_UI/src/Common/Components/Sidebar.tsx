@@ -34,9 +34,10 @@ import {
   faChevronRight,
   faClock,
   faSitemap,
-  faInbox,
+  faEnvelope,
 } from "@fortawesome/free-solid-svg-icons";
 import { AuthService } from "../Services/AuthService";
+import { INBOX_PATH, useInboxUnreadCount } from "../Hooks/useInboxUnreadCount";
 import "./Sidebar.scss";
 
 interface NavItem {
@@ -65,6 +66,7 @@ const Sidebar: React.FC = () => {
   const userName = storage?.userName || "User";
   const userRole = storage?.role || "Administrator";
   const [activeSection, setActiveSection] = useState<string | null>(null);
+  const inboxUnread = useInboxUnreadCount();
 
   const filterByPermission = <T extends { path: string }>(items: T[]): T[] =>
     items.filter((item) => AuthService.hasPermissionForPath(item.path));
@@ -72,7 +74,7 @@ const Sidebar: React.FC = () => {
   const menuItems: NavItem[] = [
     { icon: faHome, title: "Dashboard", path: "/home" },
     { icon: faSitemap, title: "Workflow Center", path: "/workflow" },
-    { icon: faInbox, title: "Inbox", path: "/purchasing/invoice-inbox" },
+    { icon: faEnvelope, title: "Inbox", path: "/purchasing/invoice-inbox" },
   ];
 
   const salesItems: NavItem[] = [
@@ -338,6 +340,15 @@ const Sidebar: React.FC = () => {
               >
                 <FontAwesomeIcon icon={item.icon} size="sm" />
                 <span>{item.title}</span>
+                {item.path === INBOX_PATH && inboxUnread > 0 && (
+                  <sup
+                    className="nav-unread-badge"
+                    aria-label={`${inboxUnread} unread`}
+                    title={`${inboxUnread} unread`}
+                  >
+                    {inboxUnread > 99 ? "99+" : inboxUnread}
+                  </sup>
+                )}
               </div>
             ))}
           </div>

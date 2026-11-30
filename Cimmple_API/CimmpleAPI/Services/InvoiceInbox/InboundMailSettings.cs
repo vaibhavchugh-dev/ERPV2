@@ -27,8 +27,11 @@ namespace CimmpleAPI.Services.InvoiceInbox
         /// <summary>Largest PDF accepted from an email.</summary>
         public int MaxAttachmentMb { get; set; } = 25;
 
-        /// <summary>When false, items stay <c>New</c> until someone retries them.</summary>
-        public bool AutoExtract { get; set; } = true;
+        /// <summary>
+        /// When false (default), nothing is extracted automatically: items stay <c>New</c> (unread) and the user
+        /// runs "Extract from email" / "Extract from attachment" in the review screen.
+        /// </summary>
+        public bool AutoExtract { get; set; } = false;
 
         /// <summary>Extraction attempts before an item is marked Failed.</summary>
         public int MaxExtractionAttempts { get; set; } = 3;

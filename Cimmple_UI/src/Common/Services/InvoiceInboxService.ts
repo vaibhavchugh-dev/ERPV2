@@ -28,6 +28,10 @@ export interface InvoiceInboxItem {
   fileSize: number;
   hasFile: boolean;
   status: InvoiceInboxStatus;
+  /** False until someone opens the item in the review screen. */
+  isRead?: boolean;
+  hasAttachmentExtraction?: boolean;
+  hasEmailExtraction?: boolean;
   extractedVendorName?: string | null;
   extractedInvoiceNo?: string | null;
   extractedTotal?: number | null;
@@ -35,7 +39,26 @@ export interface InvoiceInboxItem {
   receivedUtc: string;
   vendorInvoiceId?: number | null;
   convertedRecordId?: number | null;
+  convertedDocumentNo?: string | null;
 }
+
+export const convertedRouteFor = (docType: InboxDocumentType, recordId: number): string => {
+  switch (docType) {
+    case "customerQuotation":
+      return `/quotations/customer?open=${recordId}`;
+    case "customerOrder":
+      return `/orders/customer?open=${recordId}`;
+    case "customerInvoice":
+      return `/orders/customer-invoices?open=${recordId}`;
+    case "vendorQuotation":
+      return `/quotations/vendor?open=${recordId}`;
+    case "vendorOrder":
+      return `/purchasing/vendor-orders?open=${recordId}`;
+    case "vendorInvoice":
+    default:
+      return `/purchasing/vendor-invoices?open=${recordId}`;
+  }
+};
 
 export interface InvoiceInboxItemDetail extends InvoiceInboxItem {
   bodyText?: string | null;
@@ -43,10 +66,16 @@ export interface InvoiceInboxItemDetail extends InvoiceInboxItem {
   /** Serialized extraction result (same shape as /DocumentExtraction). */
   extractionJson?: string | null;
   extractionProvider?: string | null;
+  /** Result of the manual "Extract from email" run. */
+  emailExtractionJson?: string | null;
+  emailExtractionProvider?: string | null;
 }
+
+export type InboxExtractionSource = "attachment" | "email";
 
 export interface InvoiceInboxCounts {
   open: number;
+  unread: number;
   ready: number;
   processing: number;
   failed: number;
@@ -138,6 +167,28 @@ export class InvoiceInboxService {
       });
     } catch (error: any) {
       throw new Error(errorMessage(error, "Failed to mark the item as converted"));
+    }
+  };
+
+  public static MarkRead = async (id: number): Promise<void> => {
+    try {
+      await Instense.post(`/InvoiceInbox/MarkRead/${id}`);
+    } catch (error: any) {
+      throw new Error(errorMessage(error, "Failed to mark the item as read"));
+    }
+  };
+
+  /** Stores a manual extraction run (raw /DocumentExtraction/Extract result) and flips the item to Extracted. */
+  public static SaveExtraction = async (
+    id: number,
+    source: InboxExtractionSource,
+    result: unknown,
+    provider?: string
+  ): Promise<void> => {
+    try {
+      await Instense.post(`/InvoiceInbox/SaveExtraction/${id}`, { source, result, provider });
+    } catch (error: any) {
+      throw new Error(errorMessage(error, "Failed to save the extraction"));
     }
   };
 
