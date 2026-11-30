@@ -62,6 +62,7 @@ import CustomerPartCombobox, {
   VendorPartCombobox,
 } from "../../Common/Components/CustomerPartCombobox";
 import { useFormatting } from "../../Common/Hooks/useFormatting";
+import { notifyInboxChanged } from "../../Common/Hooks/useInboxUnreadCount";
 import { usePagePermissions } from "../../Common/Hooks/usePagePermissions";
 import { todayIsoInTenantTimezone } from "../../Common/Utils/Formatting";
 import { confirmDiscardChanges, onBackdropClick } from "../../Common/Utils/dismissGuard";
@@ -736,13 +737,6 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
         if (cancelled) return;
         setItem(detail);
         setLeftTab("email");
-
-        // Opening an item marks it read; the list refreshes when this screen closes.
-        if (detail.isRead === false) {
-          listDirtyRef.current = true;
-          InvoiceInboxService.MarkRead(itemId).catch(() => undefined);
-        }
-
         if (detail.hasFile) {
           InvoiceInboxService.GetFile(itemId)
             .then((blob) => {
@@ -1448,6 +1442,7 @@ const InvoiceInboxReviewSlideout: React.FC<InvoiceInboxReviewSlideoutProps> = ({
 
       await InvoiceInboxService.SaveExtraction(item.id, source, outcome.result, outcome.provider);
       listDirtyRef.current = true;
+      notifyInboxChanged();
       const json = JSON.stringify(outcome.result);
       setItem((prev) =>
         prev

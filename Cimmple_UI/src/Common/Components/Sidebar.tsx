@@ -343,8 +343,8 @@ const Sidebar: React.FC = () => {
                 {item.path === INBOX_PATH && inboxUnread > 0 && (
                   <sup
                     className="nav-unread-badge"
-                    aria-label={`${inboxUnread} unread`}
-                    title={`${inboxUnread} unread`}
+                    aria-label={`${inboxUnread} new, not extracted yet`}
+                    title={`${inboxUnread} new, not extracted yet`}
                   >
                     {inboxUnread > 99 ? "99+" : inboxUnread}
                   </sup>
