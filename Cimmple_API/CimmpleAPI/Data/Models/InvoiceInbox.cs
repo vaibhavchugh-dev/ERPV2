@@ -82,6 +82,17 @@ namespace CimmpleAPI.Data.Models
         [MaxLength(50)]
         public string? ExtractionProvider { get; set; }
 
+        /// <summary>Result of the manual "Extract from email" run (subject + body rendered as a PDF).</summary>
+        public string? EmailExtractionJson { get; set; }
+
+        [MaxLength(50)]
+        public string? EmailExtractionProvider { get; set; }
+
+        /// <summary>False until someone opens the item in the review screen.</summary>
+        public bool IsRead { get; set; }
+
+        public DateTime? ReadUtc { get; set; }
+
         [MaxLength(300)]
         public string? ExtractedVendorName { get; set; }
 

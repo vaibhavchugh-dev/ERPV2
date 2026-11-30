@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CimmpleAPI.Data;
+using CimmpleAPI.Data.Dtos;
 using CimmpleAPI.Data.Models;
 using CimmpleAPI.Services.DocumentExtraction;
 using CimmpleAPI.Utilities;
@@ -118,20 +119,7 @@ namespace CimmpleAPI.Services.InvoiceInbox
                     bytes, docKind, item.FileName, ct);
                 var result = outcome.Result;
 
-                var partyName = DocumentExtractionKinds.IsCustomerParty(docKind)
-                    ? (result.ClientName?.Trim()
-                       ?? result.VendorNames?.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim()
-                       ?? result.CompanyName?.Trim())
-                    : (result.VendorNames?.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim()
-                       ?? result.CompanyName?.Trim());
-                var docNo = (result.InvoiceNumber ?? result.QuotationNumber ?? result.PoNumber)?.Trim();
-                var total = result.TotalAmount;
-                if (total == null && result.Details != null && result.Details.Count > 0)
-                {
-                    var summed = result.Details.Sum(d =>
-                        d.Amount ?? ((d.Quantity ?? 1m) * (d.UnitPrice ?? 0m)));
-                    if (summed > 0m) total = Math.Round(summed, 2);
-                }
+                var (partyName, docNo, total) = Summarize(result, docKind);
 
                 if (string.IsNullOrWhiteSpace(partyName)
                     && string.IsNullOrWhiteSpace(docNo)
@@ -202,6 +190,28 @@ namespace CimmpleAPI.Services.InvoiceInbox
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(x => x.Status, InvoiceInboxItem.StatusNew)
                     .SetProperty(x => x.LockedUntilUtc, (DateTime?)null), ct);
+
+        /// <summary>Party name, document number and total shown in the inbox list for an extraction result.</summary>
+        public static (string? PartyName, string? DocumentNo, decimal? Total) Summarize(
+            VendorQuotationExtractionDto result, string docKind)
+        {
+            var partyName = DocumentExtractionKinds.IsCustomerParty(docKind)
+                ? (result.ClientName?.Trim()
+                   ?? result.VendorNames?.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim()
+                   ?? result.CompanyName?.Trim())
+                : (result.VendorNames?.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim()
+                   ?? result.CompanyName?.Trim());
+            var docNo = (result.InvoiceNumber ?? result.QuotationNumber ?? result.PoNumber)?.Trim();
+            var total = result.TotalAmount;
+            if (total == null && result.Details != null && result.Details.Count > 0)
+            {
+                var summed = result.Details.Sum(d =>
+                    d.Amount ?? ((d.Quantity ?? 1m) * (d.UnitPrice ?? 0m)));
+                if (summed > 0m) total = Math.Round(summed, 2);
+            }
+
+            return (partyName, docNo, total);
+        }
 
         private static string? Truncate(string? value, int max) =>
             string.IsNullOrEmpty(value) || value.Length <= max ? value : value[..max];
