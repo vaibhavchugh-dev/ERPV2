@@ -17,6 +17,10 @@ export interface InvoiceableItem {
   jobOrderStatus: string;
   /** Earliest allowed invoice date (YYYY-MM-DD) — the order date. */
   minInvoiceDate?: string | null;
+  fulfillmentMethod?: string;
+  vendorOrderId?: number | null;
+  /** Buy lines: true when linked vendor PO has received enough qty. */
+  buyReady?: boolean;
 }
 
 export interface InvoiceLineItem {

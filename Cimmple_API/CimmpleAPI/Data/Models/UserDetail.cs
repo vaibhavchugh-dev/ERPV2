@@ -51,6 +51,10 @@ namespace CimmpleAPI.Data.Models
         public string? Street { get; set; }
         public string? PrimaryMethod { get; set; }
         public int? VendorId { get; set; }
+        /// <summary>Linked CustomerMaster id for customer portal users (mirrors VendorId).</summary>
+        public int? CustomerId { get; set; }
+        /// <summary>Company name captured at customer portal signup (prospects).</summary>
+        public string? PortalCompanyName { get; set; }
         public string? ContractId { get; set; }
         public string? Department { get; set; }
         public string? EmployeeCategory { get; set; }

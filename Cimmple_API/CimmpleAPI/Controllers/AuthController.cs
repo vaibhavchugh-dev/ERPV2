@@ -82,6 +82,89 @@ namespace CimmpleAPI.Controllers
                 return StatusCode(500, new { message = "Login failed. Please try again." });
             }
         }
+
+        [AllowAnonymous]
+        [HttpPost("CustomerLogin")]
+        public async Task<IActionResult> CustomerLogin([FromBody] CustomerLoginRequest request)
+        {
+            try
+            {
+                await SystemSettingsSchemaService.EnsureLoginSchemaAsync(_db);
+                var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+                var browser = Request.Headers.UserAgent.ToString();
+                var (response, error, status) = await _authService.CustomerLoginAsync(request, ip, browser);
+                if (response == null)
+                {
+                    return StatusCode(status, new { message = error, session = status == 401 ? false : (bool?)null });
+                }
+
+                return Ok(response);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Customer login failed with an unhandled exception.");
+                return StatusCode(500, new { message = "Login failed. Please try again." });
+            }
+        }
+
+        [AllowAnonymous]
+        [HttpPost("CustomerSignup")]
+        public async Task<IActionResult> CustomerSignup([FromBody] CustomerSignupRequest request)
+        {
+            try
+            {
+                // Lightweight column ensure only — full EnsureLoginSchema can block on ALTER TABLE locks.
+                try
+                {
+                    await SystemSettingsSchemaService.EnsureCustomerPortalUserColumnsAsync(_db);
+                }
+                catch (Exception schemaEx)
+                {
+                    _logger.LogWarning(schemaEx, "Customer portal column ensure skipped/failed; signup will retry without new columns if needed.");
+                }
+
+                var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+                var browser = Request.Headers.UserAgent.ToString();
+                var (response, error, status, accountCreatedOnly) = await _authService.CustomerSignupAsync(request, ip, browser);
+                if (accountCreatedOnly)
+                {
+                    return Ok(new { accountCreated = true, message = error ?? "Account created. Please sign in." });
+                }
+                if (response == null)
+                {
+                    return StatusCode(status, new { message = error, session = status == 401 ? false : (bool?)null });
+                }
+
+                return Ok(response);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Customer signup failed with an unhandled exception.");
+                var root = ex.GetBaseException().Message;
+                return StatusCode(500, new { message = $"Signup failed: {root}" });
+            }
+        }
+
+        [AllowAnonymous]
+        [HttpGet("ResolveTenantCode")]
+        public async Task<IActionResult> ResolveTenantCode([FromQuery] string code)
+        {
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                return BadRequest(new { message = "Tenant code is required" });
+            }
+
+            var tenant = await _db.Tenants.AsNoTracking()
+                .Where(t => t.Code != null && t.Code.ToLower() == code.Trim().ToLower())
+                .Select(t => new { t.TenantId, t.Code, t.Name, t.Status })
+                .FirstOrDefaultAsync();
+            if (tenant == null)
+            {
+                return NotFound(new { message = "Tenant not found" });
+            }
+
+            return Ok(tenant);
+        }
         [AllowAnonymous]
         [HttpPost("Refresh")]
         public async Task<IActionResult> Refresh([FromBody] RefreshTokenRequest request)

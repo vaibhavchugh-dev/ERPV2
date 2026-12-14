@@ -20,6 +20,7 @@ const ProtectedLayout = React.lazy(() =>
   import("./Common/Components/ProtectedLayout").then((m) => ({ default: m.ProtectedLayout }))
 );
 const VendorProtectedLayout = React.lazy(() => import("./VendorPortal/VendorProtectedLayout"));
+const CustomerProtectedLayout = React.lazy(() => import("./CustomerPortal/CustomerProtectedLayout"));
 const SupportProtectedLayout = React.lazy(() => import("./SupportStaff/SupportProtectedLayout"));
 
 const RouteFallback: React.FC = () => (
@@ -61,6 +62,7 @@ const AppContent: React.FC = () => {
             <Route exact path="/change-password" component={ChangePassword} />
             <Route exact path="/Under-Maintenance" component={UnderMaintenance} />
             <Route path="/vendor" component={VendorProtectedLayout} />
+            <Route path="/customer/:tenantCode" component={CustomerProtectedLayout} />
             <Route path="/support" component={SupportProtectedLayout} />
             <Route path="/" component={ProtectedLayout} />
           </Switch>

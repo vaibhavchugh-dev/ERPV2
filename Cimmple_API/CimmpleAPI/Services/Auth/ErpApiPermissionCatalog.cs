@@ -88,6 +88,11 @@ namespace CimmpleAPI.Services.Auth
                 return ResolveDocumentPermissionUrls(path);
             }
 
+            if (string.Equals(controller, "CustomerRequest", StringComparison.OrdinalIgnoreCase))
+            {
+                return One("/sales/customer-requests");
+            }
+
             if (string.Equals(controller, "Quotation", StringComparison.OrdinalIgnoreCase))
             {
                 if (path.Contains("Vendor", StringComparison.OrdinalIgnoreCase))

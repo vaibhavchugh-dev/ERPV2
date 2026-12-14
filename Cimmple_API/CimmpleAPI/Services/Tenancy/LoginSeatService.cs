@@ -127,7 +127,10 @@ IF @r < 0 THROW 51000, 'Login seats are busy. Please try again.', 1;",
             // other employees often share that address and still use a seat.
             return db.UserDetails.AsNoTracking().Where(u =>
                 (u.VendorId == null || u.VendorId == 0)
+                && (u.CustomerId == null || u.CustomerId == 0)
+                && (u.EmployeeType == null || u.EmployeeType != "Customer")
                 && u.UserName != null && u.UserName != ""
+                && !u.UserName.StartsWith("cust:")
                 && u.Password != null && u.Password != ""
                 && (u.Status == null || u.Status == ""
                     || u.Status.ToLower() == "active"
@@ -150,13 +153,24 @@ IF @r < 0 THROW 51000, 'Login seats are busy. Please try again.', 1;",
                 || status.Equals("A", StringComparison.OrdinalIgnoreCase);
         }
 
-        public static bool Occupies(UserDetail user, bool isAdmin = false) =>
-            Occupies(user.VendorId, user.UserName, user.Password, user.Status, isAdmin);
+        public static bool Occupies(UserDetail user, bool isAdmin = false)
+        {
+            if (string.Equals(user.EmployeeType, "Customer", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (user.CustomerId.HasValue && user.CustomerId.Value > 0)
+                return false;
+            return Occupies(user.VendorId, user.UserName, user.Password, user.Status, isAdmin);
+        }
 
         public static bool Occupies(int? vendorId, string? userName, string? password, string? status, bool isAdmin = false)
         {
             if (isAdmin) return false;
             if (vendorId.HasValue && vendorId.Value > 0) return false;
+            if (!string.IsNullOrWhiteSpace(userName)
+                && userName.StartsWith("cust:", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
             if (string.IsNullOrWhiteSpace(userName)) return false;
             if (string.IsNullOrEmpty(password)) return false;
             return IsActiveAccount(status);

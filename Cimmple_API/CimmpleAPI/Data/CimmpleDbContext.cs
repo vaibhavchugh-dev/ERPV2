@@ -74,6 +74,10 @@ namespace CimmpleAPI.Data
         public DbSet<QuotationOrderDetails> QuotationOrderDetails { get; set; }
         public DbSet<QuotationOrderAttachment> QuotationOrderAttachment { get; set; }
 
+        public DbSet<CustomerRequest> CustomerRequests { get; set; }
+        public DbSet<CustomerRequestDetail> CustomerRequestDetails { get; set; }
+        public DbSet<CustomerRequestAttachment> CustomerRequestAttachments { get; set; }
+
         // Job Order Entities
         public DbSet<JobOrderMaster> JobOrderMaster { get; set; }
         public DbSet<JobMaterialRequirement> JobMaterialRequirement { get; set; }
@@ -530,6 +534,35 @@ namespace CimmpleAPI.Data
                 entity.HasOne(d => d.VendorQuotation)
                     .WithMany(o => o.VendorQuotationsDetails)
                     .HasForeignKey(d => d.OrderID);
+            });
+
+            modelBuilder.Entity<CustomerRequest>(entity =>
+            {
+                entity.ToTable("CustomerRequests");
+                entity.HasKey(e => e.RequestId);
+                entity.HasIndex(e => new { e.TenantId, e.Status });
+                entity.HasIndex(e => new { e.TenantId, e.PortalUserId });
+                entity.Property(e => e.Title).HasMaxLength(500);
+                entity.Property(e => e.Status).HasMaxLength(32);
+                entity.HasMany(e => e.Details)
+                    .WithOne(d => d.Request!)
+                    .HasForeignKey(d => d.RequestId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<CustomerRequestDetail>(entity =>
+            {
+                entity.ToTable("CustomerRequestDetails");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.Description).HasMaxLength(1000);
+                entity.Property(e => e.PartRef).HasMaxLength(200);
+                entity.Property(e => e.Unit).HasMaxLength(50);
+            });
+
+            modelBuilder.Entity<CustomerRequestAttachment>(entity =>
+            {
+                entity.ToTable("CustomerRequestAttachments");
+                entity.HasKey(e => e.Id);
             });
 
             // =============================================

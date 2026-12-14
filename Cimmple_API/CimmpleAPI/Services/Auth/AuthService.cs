@@ -21,6 +21,8 @@ namespace CimmpleAPI.Services.Auth
     {
         Task<(LoginResponse? response, string? error, int statusCode)> LoginAsync(LoginRequest request, string? ipAddress, string? browser);
         Task<(LoginResponse? response, string? error, int statusCode)> VendorLoginAsync(VendorLoginRequest request, string? ipAddress, string? browser);
+        Task<(LoginResponse? response, string? error, int statusCode)> CustomerLoginAsync(CustomerLoginRequest request, string? ipAddress, string? browser);
+        Task<(LoginResponse? response, string? error, int statusCode, bool accountCreatedOnly)> CustomerSignupAsync(CustomerSignupRequest request, string? ipAddress, string? browser);
         Task<(LoginResponse? response, string? error, int statusCode)> RefreshAsync(string refreshToken);
         Task LogoutAsync(int userId, int? sessionId = null);
         Task RevokeSessionAsync(string refreshToken);
@@ -84,6 +86,180 @@ namespace CimmpleAPI.Services.Auth
             }
 
             return await AuthenticateUserAsync(matches[0], request.Password, "erp", ipAddress, browser);
+        }
+
+        public async Task<(LoginResponse? response, string? error, int statusCode)> CustomerLoginAsync(
+            CustomerLoginRequest request, string? ipAddress, string? browser)
+        {
+            if (string.IsNullOrWhiteSpace(request.TenantCode)
+                || string.IsNullOrWhiteSpace(request.Email)
+                || string.IsNullOrWhiteSpace(request.Password))
+            {
+                return (null, "Tenant code, email, and password are required", 400);
+            }
+
+            var tenant = await ResolveTenantByCodeAsync(request.TenantCode.Trim());
+            if (tenant == null)
+            {
+                return (null, "Invalid tenant code", 404);
+            }
+
+            var email = request.Email.Trim();
+            var users = await _db.UserDetails
+                .Where(u => u.TenantID == tenant.TenantId
+                    && u.Email != null
+                    && u.Email.ToLower() == email.ToLower()
+                    && u.EmployeeType == "Customer")
+                .ToListAsync();
+
+            if (users.Count == 0)
+            {
+                await LogLoginAttemptAsync(email, ipAddress, browser);
+                return (null, "Invalid email or password", 401);
+            }
+
+            UserDetail? authenticated = null;
+            foreach (var candidate in users)
+            {
+                if (PasswordHasher.Verify(request.Password, candidate.Password, candidate.PasswordSalt, out _))
+                {
+                    authenticated = candidate;
+                    break;
+                }
+            }
+
+            if (authenticated == null)
+            {
+                await RecordFailedLoginAsync(users[0]);
+                await LogLoginAttemptAsync(email, ipAddress, browser);
+                return (null, "Invalid email or password", 401);
+            }
+
+            var result = await AuthenticateUserAsync(authenticated, request.Password, "customer", ipAddress, browser);
+            if (result.response != null)
+            {
+                result.response.User.CustomerId = authenticated.CustomerId;
+                result.response.User.PortalCompanyName = authenticated.PortalCompanyName;
+            }
+
+            return result;
+        }
+
+        public async Task<(LoginResponse? response, string? error, int statusCode, bool accountCreatedOnly)> CustomerSignupAsync(
+            CustomerSignupRequest request, string? ipAddress, string? browser)
+        {
+            if (string.IsNullOrWhiteSpace(request.TenantCode)
+                || string.IsNullOrWhiteSpace(request.Email)
+                || string.IsNullOrWhiteSpace(request.Password)
+                || string.IsNullOrWhiteSpace(request.CompanyName))
+            {
+                return (null, "Tenant code, email, password, and company name are required", 400, false);
+            }
+
+            var tenant = await ResolveTenantByCodeAsync(request.TenantCode.Trim());
+            if (tenant == null)
+            {
+                return (null, "Invalid tenant code", 404, false);
+            }
+
+            var (tenantError, tenantStatus) = await CheckTenantUsableAsync(tenant.TenantId);
+            if (tenantError != null)
+            {
+                return (null, tenantError, tenantStatus, false);
+            }
+
+            var email = request.Email.Trim();
+            var exists = await _db.UserDetails.AnyAsync(u =>
+                u.TenantID == tenant.TenantId
+                && u.Email != null
+                && u.Email.ToLower() == email.ToLower()
+                && u.EmployeeType == "Customer");
+            if (exists)
+            {
+                return (null, "An account with this email already exists for this company portal", 409, false);
+            }
+
+            var settings = await GetSettingsAsync(tenant.TenantId);
+            if (!ValidatePasswordAgainstPolicy(request.Password, settings, out var policyError))
+            {
+                return (null, policyError ?? "Password does not meet policy requirements", 400, false);
+            }
+
+            var contact = (request.ContactName ?? "").Trim();
+            var nameParts = contact.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+            var (hash, salt) = PasswordHasher.HashPassword(request.Password);
+            var company = request.CompanyName.Trim();
+
+            // Same UserDetail defaults as vendor portal creation (legacy non-nullable string columns).
+            var user = new UserDetail
+            {
+                TenantID = tenant.TenantId,
+                Email = email,
+                UserName = $"cust:{tenant.TenantId}:{email.ToLowerInvariant()}",
+                FirstName = nameParts.Length > 0 ? nameParts[0] : (string.IsNullOrWhiteSpace(contact) ? "Customer" : contact),
+                LastName = nameParts.Length > 1 ? nameParts[1] : "Portal",
+                Phone1 = request.Phone ?? "",
+                Phone2 = "",
+                Password = hash,
+                PasswordSalt = salt ?? "",
+                Status = "Active",
+                EmployeeType = "Customer",
+                CustomerId = null,
+                PortalCompanyName = company,
+                CreateDate = DateTime.UtcNow,
+                PwdResetDate = DateTime.UtcNow,
+                CanAccessAllLocations = false,
+                FailedLoginCount = 0,
+                ValidateStatus = "Verified",
+                UserToken = "",
+                PwdChangeStatus = "No",
+                ChangePassword = "No",
+                HID = "",
+                PrimaryContact = "",
+                Date_of_hire = "",
+                Date_of_termination = "",
+                Termination_Reason = "",
+                DOB = "",
+                SSN = "",
+                ChangedBy = "",
+                BlockedPhone = "",
+                PwdType = "",
+                PhoneUpdateStatus = "",
+                PrimaryMethod = "",
+                ContractId = "",
+                SearchSSN = "",
+                EmpCode = "",
+                Address = "",
+                City = "",
+                State = "",
+                Zip = "",
+                Street = ""
+            };
+
+            try
+            {
+                _db.UserDetails.Add(user);
+                await _db.SaveChangesAsync();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Portal signup SaveChanges failed");
+                return (null, $"Could not create account: {ex.GetBaseException().Message}", 500, false);
+            }
+
+            // Do not auto-login here — session creation was hanging under schema locks.
+            // Client redirects to sign-in after a successful create.
+            _ = ipAddress;
+            _ = browser;
+            return (null, "Account created. Please sign in.", 200, true);
+        }
+
+        private async Task<Tenant?> ResolveTenantByCodeAsync(string tenantCode)
+        {
+            var code = tenantCode.Trim();
+            return await _db.Tenants
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Code != null && t.Code.ToLower() == code.ToLower());
         }
 
         public async Task<(LoginResponse? response, string? error, int statusCode)> VendorLoginAsync(
@@ -309,7 +485,7 @@ namespace CimmpleAPI.Services.Auth
         {
             var user = await _db.UserDetails.FirstOrDefaultAsync(u => u.User_UniqueID == userId);
             if (user == null) return null;
-            var dto = await BuildAuthUserDtoAsync(user, user.VendorId.HasValue && user.VendorId > 0 ? "vendor" : "erp");
+            var dto = await BuildAuthUserDtoAsync(user, GetPortalType(user));
             var settings = await GetSettingsAsync(user.TenantID);
             dto.TimeZone = settings.Timezone;
             return dto;
@@ -490,6 +666,17 @@ namespace CimmpleAPI.Services.Auth
                 return (null, "This account is for the vendor portal. Please sign in at /vendor/login.", 403);
             }
 
+            if (portalType == "erp" && user.CustomerId.HasValue && user.CustomerId.Value > 0)
+            {
+                return (null, "This account is for the customer portal. Please sign in at /customer.", 403);
+            }
+
+            if (portalType == "erp"
+                && string.Equals(user.EmployeeType, "Customer", StringComparison.OrdinalIgnoreCase))
+            {
+                return (null, "This account is for the customer portal. Please sign in at /customer.", 403);
+            }
+
             if (needsUpgrade || !PasswordHasher.IsHashed(user.Password))
             {
                 await EnsurePasswordHashedAsync(user, password);
@@ -658,8 +845,17 @@ namespace CimmpleAPI.Services.Auth
             return TimeSpan.FromMinutes(timeout * 2 + 5);
         }
 
-        private static string GetPortalType(UserDetail user) =>
-            user.VendorId.HasValue && user.VendorId.Value > 0 ? "vendor" : "erp";
+        private static string GetPortalType(UserDetail user)
+        {
+            if (user.VendorId.HasValue && user.VendorId.Value > 0) return "vendor";
+            if (string.Equals(user.EmployeeType, "Customer", StringComparison.OrdinalIgnoreCase)
+                || (user.CustomerId.HasValue && user.CustomerId.Value > 0)
+                || (!string.IsNullOrEmpty(user.UserName) && user.UserName.StartsWith("cust:", StringComparison.OrdinalIgnoreCase)))
+            {
+                return "customer";
+            }
+            return "erp";
+        }
 
         private static bool TryParseRefreshToken(string token, out int sessionId, out string secret)
         {
@@ -939,6 +1135,24 @@ namespace CimmpleAPI.Services.Auth
                 }
             }
 
+            string? customerCode = null;
+            string? customerName = null;
+            if (user.CustomerId.HasValue && user.CustomerId.Value > 0)
+            {
+                try
+                {
+                    var customerInfo = await _db.CustomerMaster
+                        .Where(c => c.customer_id == user.CustomerId.Value && c.Tenantid == user.TenantID)
+                        .Select(c => new { c.customercode, c.company_name })
+                        .FirstOrDefaultAsync();
+                    customerCode = customerInfo?.customercode;
+                    customerName = customerInfo?.company_name;
+                }
+                catch (Exception ex) when (SystemSettingsSchemaService.IsMissingTableException(ex))
+                {
+                }
+            }
+
             return new AuthUserDto
             {
                 UserId = user.User_UniqueID,
@@ -957,6 +1171,10 @@ namespace CimmpleAPI.Services.Auth
                 VendorId = user.VendorId,
                 VendorCode = vendorCode,
                 VendorName = vendorName,
+                CustomerId = user.CustomerId,
+                CustomerCode = customerCode,
+                CustomerName = customerName,
+                PortalCompanyName = user.PortalCompanyName,
                 PortalType = portalType,
                 Locations = locationClaims,
                 Permissions = permissions
@@ -1000,6 +1218,11 @@ namespace CimmpleAPI.Services.Auth
             if (user.VendorId.HasValue)
             {
                 claims.Add(new Claim("vendorId", user.VendorId.Value.ToString()));
+            }
+
+            if (user.CustomerId.HasValue && user.CustomerId.Value > 0)
+            {
+                claims.Add(new Claim("customerId", user.CustomerId.Value.ToString()));
             }
 
             // Cap keeps the token small; when truncated the API resolves the full set from UserMapping.

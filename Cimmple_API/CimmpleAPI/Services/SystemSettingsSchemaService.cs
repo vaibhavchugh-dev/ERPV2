@@ -195,6 +195,37 @@ BEGIN
 END");
         }
 
+        /// <summary>
+        /// Customer portal columns only. Uses a short lock timeout so signup cannot hang forever
+        /// waiting on schema locks from concurrent ERP traffic.
+        /// </summary>
+        public static async Task EnsureCustomerPortalUserColumnsAsync(CimmpleDbContext context)
+        {
+            await context.Database.ExecuteSqlRawAsync(@"
+SET LOCK_TIMEOUT 3000;
+IF OBJECT_ID(N'dbo.UserDetails', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'dbo.UserDetails', N'CustomerId') IS NULL
+        ALTER TABLE dbo.UserDetails ADD CustomerId INT NULL;
+    IF COL_LENGTH(N'dbo.UserDetails', N'PortalCompanyName') IS NULL
+        ALTER TABLE dbo.UserDetails ADD PortalCompanyName nvarchar(256) NULL;
+    IF COL_LENGTH(N'dbo.UserDetails', N'CanAccessAllLocations') IS NULL
+        ALTER TABLE dbo.UserDetails ADD CanAccessAllLocations BIT NOT NULL CONSTRAINT DF_dbo_UserDetails_CanAccessAllLocations_Portal DEFAULT (0);
+    IF COL_LENGTH(N'dbo.UserDetails', N'FailedLoginCount') IS NULL
+        ALTER TABLE dbo.UserDetails ADD FailedLoginCount INT NOT NULL CONSTRAINT DF_dbo_UserDetails_FailedLoginCount_Portal DEFAULT (0);
+    IF COL_LENGTH(N'dbo.UserDetails', N'PasswordSalt') IS NULL
+        ALTER TABLE dbo.UserDetails ADD PasswordSalt nvarchar(max) NULL;
+END
+IF OBJECT_ID(N'CimmpleFlow.UserDetails', N'U') IS NOT NULL
+BEGIN
+    IF COL_LENGTH(N'CimmpleFlow.UserDetails', N'CustomerId') IS NULL
+        ALTER TABLE CimmpleFlow.UserDetails ADD CustomerId INT NULL;
+    IF COL_LENGTH(N'CimmpleFlow.UserDetails', N'PortalCompanyName') IS NULL
+        ALTER TABLE CimmpleFlow.UserDetails ADD PortalCompanyName nvarchar(256) NULL;
+END
+");
+        }
+
         private static async Task AddUserInfoSessionColumnsAsync(CimmpleDbContext context, string tableName)
         {
             await context.Database.ExecuteSqlRawAsync($@"

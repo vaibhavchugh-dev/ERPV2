@@ -78,6 +78,7 @@ const Sidebar: React.FC = () => {
   ];
 
   const salesItems: NavItem[] = [
+    { icon: faFileInvoice, title: "Customer Requests", path: "/sales/customer-requests" },
     { icon: faFileInvoice, title: "Customer Quotations", path: "/quotations/customer" },
     { icon: faShoppingCart, title: "Customer Orders", path: "/orders/customer" },
     { icon: faTruck, title: "Customer Shipments", path: "/orders/customer-shipments" },

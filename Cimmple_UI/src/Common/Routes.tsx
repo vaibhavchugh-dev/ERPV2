@@ -17,6 +17,7 @@ const ChartofAccountsMaster = React.lazy(() => import("../Modules/Masters/Charto
 const ProductMaster = React.lazy(() => import("../Modules/Masters/ProductMaster"));
 const RawMaterialMaster = React.lazy(() => import("../Modules/Masters/RawMaterialMaster"));
 const NCRCodeMaster = React.lazy(() => import("../Modules/Masters/NCRCodeMaster"));
+const CustomerRequests = React.lazy(() => import("../Modules/Sales/CustomerRequests"));
 const CustomerQuotations = React.lazy(() => import("../Modules/Quotations/CustomerQuotations"));
 const VendorQuotations = React.lazy(() => import("../Modules/Quotations/VendorQuotations"));
 const VendorOrders = React.lazy(() => import("../Modules/Purchasing/VendorOrders"));
@@ -134,6 +135,11 @@ export const protectedRoutes: any[] = [
     path: "/user-management",
     name: "User Management",
     Component: UserManagement,
+  },
+  {
+    path: "/sales/customer-requests",
+    name: "Customer Requests",
+    Component: CustomerRequests,
   },
   {
     path: "/quotations/customer",

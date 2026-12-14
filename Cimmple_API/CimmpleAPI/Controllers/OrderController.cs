@@ -524,7 +524,10 @@ namespace CimmpleAPI.Controllers
                     shippedQty = shippingDetails.ContainsKey(d.ID) ? shippingDetails[d.ID] : d.ShippedQty,
                     shippingStatus = d.ShippingStatus ?? "Not Started",
                     invoicedQty = invoiceDetails.ContainsKey(d.ID) ? invoiceDetails[d.ID] : d.InvoicedQty,
-                    invoiceStatus = d.InvoiceStatus ?? "Not Invoiced"
+                    invoiceStatus = d.InvoiceStatus ?? "Not Invoiced",
+                    fulfillmentMethod = string.IsNullOrWhiteSpace(d.FulfillmentMethod) ? "Make" : d.FulfillmentMethod,
+                    vendorQuotationId = d.VendorQuotationId,
+                    vendorOrderId = d.VendorOrderId
                 }).ToList();
 
                 // Prefer OrderAttachment rows; fall back to AttachmentsJson for legacy metadata-only rows.
@@ -851,6 +854,18 @@ namespace CimmpleAPI.Controllers
                         quotation.isConverted = 1;
                         quotation.convertedOrderId = order.OrderID; // Store the order ID
                         quotation.Status = "Converted";
+                        if (quotation.RequestId.HasValue && quotation.RequestId.Value > 0)
+                        {
+                            var linkedRequest = _context.CustomerRequests
+                                .FirstOrDefault(r => r.RequestId == quotation.RequestId.Value && r.TenantId == request.Tenantid);
+                            if (linkedRequest != null)
+                            {
+                                linkedRequest.Status = CustomerRequestStatus.Ordered;
+                                linkedRequest.CustomerOrderId = order.OrderID;
+                                linkedRequest.QuotationId = quotation.OrderID;
+                                linkedRequest.UpdatedUtc = DateTime.UtcNow;
+                            }
+                        }
                         _context.SaveChanges();
                     }
                 }
@@ -1031,6 +1046,13 @@ namespace CimmpleAPI.Controllers
                                 existingDetail.productid = detail.ProductId;
                                 existingDetail.leadTime = detail.LeadTime ?? "";
                                 existingDetail.notes = detail.Notes ?? "";
+                                if (!string.IsNullOrWhiteSpace(detail.FulfillmentMethod))
+                                {
+                                    existingDetail.FulfillmentMethod =
+                                        string.Equals(detail.FulfillmentMethod, "Buy", StringComparison.OrdinalIgnoreCase)
+                                            ? "Buy"
+                                            : "Make";
+                                }
                             }
                             // Do not overwrite ShippedQty / ShippingStatus from client — shipping APIs own these.
                             // InvoicedQty / InvoiceStatus are likewise owned by invoice APIs.
@@ -1088,7 +1110,10 @@ namespace CimmpleAPI.Controllers
                                 ShippedQty = 0,
                                 ShippingStatus = "Not Started",
                                 InvoicedQty = 0,
-                                InvoiceStatus = "Not Invoiced"
+                                InvoiceStatus = "Not Invoiced",
+                                FulfillmentMethod = string.Equals(detail.FulfillmentMethod, "Buy", StringComparison.OrdinalIgnoreCase)
+                                    ? "Buy"
+                                    : "Make"
                             };
                             _context.CustomerOrderDetails.Add(orderDetail);
                         }
@@ -3344,6 +3369,19 @@ namespace CimmpleAPI.Controllers
                                         }
                                     }
 
+                                    await _context.SaveChangesAsync();
+
+                                    // Stamp CO Buy lines when this VO came from a Customer-Order RFQ.
+                                    var vqLines = await _context.VendorQuotationsDetails
+                                        .AsNoTracking()
+                                        .Where(d => d.OrderID == quotation.OrderID && d.Tenantid == quotation.Tenantid)
+                                        .Select(d => new { d.PartNo, d.itemname })
+                                        .ToListAsync();
+                                    await VendorQuotationConversionService.LinkCustomerOrderBuyLinesAsync(
+                                        _context,
+                                        quotation,
+                                        reloadedOrder.OrderID,
+                                        vqLines.Select(d => (d.PartNo, d.itemname)));
                                     await _context.SaveChangesAsync();
                                     
                                     Console.WriteLine($"SaveVendorOrder: Successfully updated quotation {quotation.OrderID} status to 'Converted' with order PONumber {poNumberToStore}");
@@ -5872,6 +5910,9 @@ namespace CimmpleAPI.Controllers
         public string Notes { get; set; } = "";
         public int ShippedQty { get; set; } = 0;
         public string ShippingStatus { get; set; } = "Not Started";
+        public string FulfillmentMethod { get; set; } = "Make";
+        public int? VendorQuotationId { get; set; }
+        public int? VendorOrderId { get; set; }
     }
 
     public class VendorInvoiceLineItemDto

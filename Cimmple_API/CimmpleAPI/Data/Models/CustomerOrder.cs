@@ -56,6 +56,10 @@ namespace CimmpleAPI.Data.Models
         public string ShippingStatus { get; set; } = "Not Started";
         public int InvoicedQty { get; set; } = 0;
         public string InvoiceStatus { get; set; } = "Not Invoiced";
+        /// <summary>Make (in-house) or Buy (vendor RFQ).</summary>
+        public string? FulfillmentMethod { get; set; }
+        public int? VendorQuotationId { get; set; }
+        public int? VendorOrderId { get; set; }
     }
 
     public class OrderAttachment
@@ -99,6 +103,8 @@ namespace CimmpleAPI.Data.Models
         public int? Locationid { get; set; }
         public string? AttachmentsJson { get; set; } // JSON string to store attachments
         public string? CommentsJson { get; set; } // JSON string to store comments
+        /// <summary>Source CustomerRequest when CQ was carved from a portal request.</summary>
+        public int? RequestId { get; set; }
     }
 
     public class QuotationOrderDetails

@@ -142,6 +142,9 @@ export interface OrderDetailReq {
   ShippingStatus: string;
   InvoicedQty: number;
   InvoiceStatus: string;
+  FulfillmentMethod?: "Make" | "Buy" | string;
+  VendorQuotationId?: number | null;
+  VendorOrderId?: number | null;
 }
 
 export class OrderService {
@@ -278,6 +281,9 @@ export class OrderService {
           ShippingStatus: d.shippingStatus || "Not Started",
           InvoicedQty: d.invoicedQty || 0,
           InvoiceStatus: d.invoiceStatus || "Not Invoiced",
+          FulfillmentMethod: d.fulfillmentMethod === "Buy" ? "Buy" : "Make",
+          VendorQuotationId: d.vendorQuotationId || null,
+          VendorOrderId: d.vendorOrderId || null,
         }))
       } as OrderMasterReq;
     });
@@ -348,6 +354,9 @@ export class OrderService {
         ProductId: d.ProductId || null,
         LeadTime: d.LeadTime || "",
         Notes: d.Notes || "",
+        FulfillmentMethod: d.FulfillmentMethod === "Buy" ? "Buy" : "Make",
+        VendorQuotationId: d.VendorQuotationId || null,
+        VendorOrderId: d.VendorOrderId || null,
       })),
       Attachments: existingAttachments.map(a => ({
         Id: Math.floor(a.id || 0),

@@ -42,6 +42,7 @@ builder.Host.UseSerilog();
 // Add services to the container
 builder.Services.AddControllers(options =>
     {
+        options.Filters.Add<CimmpleAPI.Services.Auth.CustomerPortalAuthorizationFilter>();
         options.Filters.Add<CimmpleAPI.Services.Auth.ErpPermissionAuthorizationFilter>();
         options.Filters.Add<CimmpleAPI.Services.Auth.TenantScopeFilter>();
     })
@@ -321,6 +322,7 @@ try
     var db = schemaScope.ServiceProvider.GetRequiredService<CimmpleDbContext>();
     await SystemSettingsSchemaService.EnsureLoginSchemaAsync(db);
     await EmployeeUserDetailSchemaService.EnsureCountryColumnAsync(db);
+    await CustomerRequestSchemaService.EnsureAsync(db);
     await ErpPermissionSeedService.EnsureMissingPermissionsAsync(db);
 }
 catch (Exception ex)

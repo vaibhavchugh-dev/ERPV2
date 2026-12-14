@@ -46,6 +46,13 @@ const forceRedirectToLogin = () => {
     if (path !== "/vendor/login") {
       window.location.href = "/vendor/login";
     }
+  } else if (path.startsWith("/customer")) {
+    const parts = path.split("/").filter(Boolean);
+    const tenantCode = parts[1] || "";
+    const loginPath = tenantCode ? `/customer/${tenantCode}/login` : "/customer";
+    if (!path.endsWith("/login") && !path.endsWith("/signup")) {
+      window.location.href = loginPath;
+    }
   } else if (path !== "/login") {
     window.location.href = "/login";
   }
@@ -55,6 +62,9 @@ const getBearerToken = () => {
   const path = window.location.pathname || "";
   if (path.startsWith("/vendor")) {
     return localStorage.getItem("vendorToken");
+  }
+  if (path.startsWith("/customer")) {
+    return localStorage.getItem("customerToken");
   }
   if (path.startsWith("/support")) {
     return localStorage.getItem("supportToken");
@@ -75,17 +85,23 @@ Instense.interceptors.request.use((config) => {
 
   const path = window.location.pathname || "";
   const isVendor = path.startsWith("/vendor");
+  const isCustomer = path.startsWith("/customer");
   const isSupport = path.startsWith("/support");
   const storageRaw = isVendor
     ? localStorage.getItem("vendorStorage")
-    : isSupport
-      ? localStorage.getItem("supportStorage")
-      : localStorage.getItem("storage");
+    : isCustomer
+      ? localStorage.getItem("customerStorage")
+      : isSupport
+        ? localStorage.getItem("supportStorage")
+        : localStorage.getItem("storage");
 
   const requestUrl = typeof config.url === "string" ? config.url : "";
   const isAuthEndpoint =
     requestUrl.includes("/Auth/Login") ||
     requestUrl.includes("/Auth/VendorLogin") ||
+    requestUrl.includes("/Auth/CustomerLogin") ||
+    requestUrl.includes("/Auth/CustomerSignup") ||
+    requestUrl.includes("/Auth/ResolveTenantCode") ||
     requestUrl.includes("/Auth/Refresh") ||
     requestUrl.includes("/Auth/RevokeSession") ||
     requestUrl.includes("/Auth/BootstrapPassword") ||
@@ -110,7 +126,7 @@ Instense.interceptors.request.use((config) => {
   }
 
   const locationId = localStorage.getItem("locationId");
-  if (!isAuthEndpoint && !isVendor && !isSupport && locationId && locationId !== "0") {
+  if (!isAuthEndpoint && !isVendor && !isCustomer && !isSupport && locationId && locationId !== "0") {
     config.headers["X-Location-Id"] = locationId;
   }
 
@@ -135,6 +151,8 @@ Instense.interceptors.response.use(
       typeof original?.url === "string" &&
       (original.url.includes("/Auth/Login") ||
         original.url.includes("/Auth/VendorLogin") ||
+        original.url.includes("/Auth/CustomerLogin") ||
+        original.url.includes("/Auth/CustomerSignup") ||
         original.url.includes("/Auth/Refresh") ||
         original.url.includes("/Auth/RevokeSession") ||
         original.url.includes("/Auth/BootstrapPassword") ||
@@ -147,7 +165,8 @@ Instense.interceptors.response.use(
       status === 403 &&
       error?.response?.data?.mustChangePassword === true &&
       !isSupportPath &&
-      !currentPath.startsWith("/vendor")
+      !currentPath.startsWith("/vendor") &&
+      !currentPath.startsWith("/customer")
     ) {
       try {
         const storage = JSON.parse(localStorage.getItem("storage") || "{}");

@@ -15,6 +15,23 @@ namespace CimmpleAPI.Services.Auth
         public int? TenantId { get; set; }
     }
 
+    public class CustomerLoginRequest
+    {
+        public string TenantCode { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string Password { get; set; } = string.Empty;
+    }
+
+    public class CustomerSignupRequest
+    {
+        public string TenantCode { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string Password { get; set; } = string.Empty;
+        public string CompanyName { get; set; } = string.Empty;
+        public string ContactName { get; set; } = string.Empty;
+        public string? Phone { get; set; }
+    }
+
     public class RefreshTokenRequest
     {
         public string RefreshToken { get; set; } = string.Empty;
@@ -73,7 +90,11 @@ namespace CimmpleAPI.Services.Auth
         public int? VendorId { get; set; }
         public string? VendorCode { get; set; }
         public string? VendorName { get; set; }
-        public string PortalType { get; set; } = "erp"; // erp | vendor
+        public int? CustomerId { get; set; }
+        public string? CustomerCode { get; set; }
+        public string? CustomerName { get; set; }
+        public string? PortalCompanyName { get; set; }
+        public string PortalType { get; set; } = "erp"; // erp | vendor | customer
         public string? TimeZone { get; set; }
         public List<LocationClaimDto> Locations { get; set; } = new();
         public List<PermissionClaimDto> Permissions { get; set; } = new();

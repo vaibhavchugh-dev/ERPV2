@@ -14,6 +14,10 @@ export interface ShippableItem {
   quantityOnHand?: number | null;
   /** Earliest allowed ship date (YYYY-MM-DD): job start date when a job exists, otherwise order date. */
   minShipDate?: string | null;
+  fulfillmentMethod?: string;
+  vendorOrderId?: number | null;
+  /** Buy lines: true when linked vendor PO has received enough qty. */
+  buyReady?: boolean;
 }
 
 export interface ShipmentLineItem {

@@ -1,0 +1,147 @@
+.customer-request-slideout-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  z-index: 1200;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.customer-request-slideout {
+  width: min(720px, 100%);
+  height: 100%;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12);
+}
+
+.crs-header,
+.crs-footer {
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.crs-footer {
+  border-bottom: 0;
+  border-top: 1px solid #e5e7eb;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.crs-header h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.crs-header p {
+  margin: 0.15rem 0 0;
+  color: #64748b;
+}
+
+.crs-body {
+  flex: 1;
+  overflow: auto;
+  padding: 1rem 1.25rem 2rem;
+}
+
+.crs-body section {
+  margin-bottom: 1.5rem;
+}
+
+.crs-body h3 {
+  font-size: 0.95rem;
+  margin-bottom: 0.75rem;
+}
+
+.crs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+}
+
+.crs-grid label {
+  display: block;
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
+.crs-desc {
+  margin-top: 0.75rem;
+  white-space: pre-wrap;
+}
+
+.crs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.crs-table th,
+.crs-table td {
+  border-bottom: 1px solid #e5e7eb;
+  padding: 0.45rem 0.35rem;
+  text-align: left;
+}
+
+.crs-matches {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 0;
+}
+
+.crs-matches li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.crs-matches .muted,
+.muted {
+  color: #94a3b8;
+  font-size: 0.85rem;
+}
+
+.crs-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin-bottom: 0.75rem;
+}
+
+.crs-comment {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+}
+
+.crs-comment.internal {
+  background: #fffbeb;
+}
+
+.crs-comment .meta {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.25rem;
+  font-size: 0.8rem;
+  color: #64748b;
+}
+
+.crs-internal {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.5rem 0;
+  font-size: 0.85rem;
+}
+
+.crs-actions {
+  margin-bottom: 0.5rem;
+}

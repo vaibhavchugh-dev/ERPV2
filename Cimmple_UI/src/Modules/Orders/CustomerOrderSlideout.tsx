@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from "react";
 import { createPortal } from "react-dom";
+import { useHistory } from "react-router-dom";
 import { toast } from "react-toastify";
 import { duplicateResultNotes } from "../../Common/Utils/documentDuplication";
 import { confirmDiscardChanges } from "../../Common/Utils/dismissGuard";
@@ -10,6 +11,7 @@ import {
 } from "../../Common/Services/OrderService";
 import { PdfService } from "../../Common/Services/PdfService";
 import { JobOrderService } from "../../Common/Services/JobOrderService";
+import { CustomerRequestService } from "../../Common/Services/CustomerRequestService";
 import { CustomerService } from "../../Common/Services/CustomerService";
 import { CustomerPartOption } from "../../Common/Services/ProductMasterService";
 import { ShippingService, ShippableItem, Shipment } from "../../Common/Services/ShippingService";
@@ -78,6 +80,7 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
   onClose,
   onSaved,
 }) => {
+  const history = useHistory();
   const { formatCurrency, currencySymbol, discountColumnLabel } = useFormatting();
   const {
     canEdit,
@@ -958,6 +961,66 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
     return status.trim().toLowerCase() === "completed";
   };
 
+  const isBuyLine = (detail: OrderDetailReq) =>
+    (detail.FulfillmentMethod || "Make").trim().toLowerCase() === "buy";
+
+  /** Make: JO completed (or no JO). Buy: VO received enough (buyReady). Invoice allows Buy if already shipped. */
+  const isLineFulfillmentReady = (
+    detail: OrderDetailReq | undefined,
+    item: { hasJobOrder?: boolean; jobOrderStatus?: string; buyReady?: boolean; availableQty?: number } | undefined,
+    forInvoice = false
+  ) => {
+    if (!item) return false;
+    if (detail && isBuyLine(detail)) {
+      if (forInvoice && (item.availableQty || 0) > 0) return true;
+      return item.buyReady === true;
+    }
+    return !item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus);
+  };
+
+  const countReadyShippable = () =>
+    shippableItems.filter((item) => {
+      const d = formData.Details.find((x) => x.ID === item.id);
+      return item.availableQty > 0 && isLineFulfillmentReady(d, item);
+    }).length;
+
+  const countReadyInvoiceable = () =>
+    invoiceableItems.filter((item) => {
+      const d = formData.Details.find((x) => x.ID === item.id);
+      return item.availableQty > 0 && isLineFulfillmentReady(d, item, true);
+    }).length;
+
+  const handleCreateVendorRfqForLine = async (detail: OrderDetailReq) => {
+    if (!detail.ID || detail.ID <= 0 || formData.OrderID <= 0) {
+      toast.error("Please save the order first before creating a vendor RFQ");
+      return;
+    }
+    if (detail.VendorQuotationId && detail.VendorQuotationId > 0) {
+      history.push(`/quotations/vendor?open=${detail.VendorQuotationId}`);
+      return;
+    }
+    if (!window.confirm(`Create a vendor RFQ for this Buy line (Item #${detail.ItemNo})?`)) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await CustomerRequestService.createVendorRfqFromOrderLines(
+        formData.OrderID,
+        [detail.ID]
+      );
+      toast.success(res.message || `Vendor RFQ VQ#${res.poNumber} created`);
+      listNeedsRefreshRef.current = true;
+      await loadOrder(formData.OrderID);
+      if (res.vendorQuotationId > 0) {
+        history.push(`/quotations/vendor?open=${res.vendorQuotationId}`);
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || e.message || "Failed to create vendor RFQ");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // Shipping functions
   const handleShipItem = (item: ShippableItem) => {
     if (!ensure("Ship")) return;
@@ -965,8 +1028,13 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
       toast.warning(`No available quantity to ship for ${item.partNo}`);
       return;
     }
-    if (item.hasJobOrder && !isJobOrderCompleted(item.jobOrderStatus)) {
-      toast.warning(`Job Order for ${item.partNo} is not completed yet`);
+    const detail = formData.Details.find((d) => d.ID === item.id);
+    if (!isLineFulfillmentReady(detail, item)) {
+      toast.warning(
+        isBuyLine(detail || ({ FulfillmentMethod: "Make" } as OrderDetailReq))
+          ? `Buy line ${item.partNo} is not ready — wait until the vendor PO is received`
+          : `Job Order for ${item.partNo} is not completed yet`
+      );
       return;
     }
     setSelectedShippingItems([item]);
@@ -975,9 +1043,10 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
 
   const handleBatchShip = () => {
     if (!ensure("Ship")) return;
-    const readyItems = shippableItems.filter(item =>
-      item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))
-    );
+    const readyItems = shippableItems.filter((item) => {
+      const detail = formData.Details.find((d) => d.ID === item.id);
+      return item.availableQty > 0 && isLineFulfillmentReady(detail, item);
+    });
     if (readyItems.length === 0) {
       toast.warning("No items are ready to ship.");
       return;
@@ -1036,13 +1105,16 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
 
   const handleBatchInvoice = () => {
     if (!ensure("Invoice")) return;
-    const readyItems = invoiceableItems.filter(item =>
-      item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))
-    );
+    const readyItems = invoiceableItems.filter((item) => {
+      const detail = formData.Details.find((d) => d.ID === item.id);
+      return item.availableQty > 0 && isLineFulfillmentReady(detail, item, true);
+    });
     if (readyItems.length === 0) {
       const itemsWithQty = invoiceableItems.filter(item => item.availableQty > 0);
       if (itemsWithQty.length > 0) {
-        toast.warning(`No items are ready to invoice. ${itemsWithQty.length} item(s) have available quantity but job orders are not completed.`);
+        toast.warning(
+          `No items are ready to invoice. ${itemsWithQty.length} item(s) still waiting on JO completion or Buy PO receipt.`
+        );
       } else {
         toast.warning("No items are ready to invoice. No items have available quantity to invoice.");
       }
@@ -1857,6 +1929,38 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
             )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
+            {effectiveOrderId > 0 && canSave && (
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={loading}
+                onClick={async () => {
+                  const buyIds = formData.Details
+                    .filter((d) => d.ID > 0 && d.FulfillmentMethod === "Buy" && !d.VendorQuotationId)
+                    .map((d) => d.ID);
+                  if (buyIds.length === 0) {
+                    toast.warning("Select Buy on saved lines that are not already on a vendor RFQ");
+                    return;
+                  }
+                  try {
+                    setLoading(true);
+                    const res = await CustomerRequestService.createVendorRfqFromOrderLines(
+                      effectiveOrderId,
+                      buyIds
+                    );
+                    toast.success(res.message || `Vendor RFQ VQ#${res.poNumber} created`);
+                    await loadOrder(effectiveOrderId);
+                  } catch (e: any) {
+                    toast.error(e?.response?.data?.error || e.message || "Failed to create vendor RFQ");
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                title="Create a vendor RFQ from Buy lines (then multi-send from Vendor Quotations)"
+              >
+                Create vendor RFQ
+              </button>
+            )}
             {isNew && canSave && (
               <button
                 type="button"
@@ -2208,7 +2312,8 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
                         <th style={{ padding: "0.75rem", textAlign: "left", fontSize: "0.875rem", fontWeight: 600 }}>{discountColumnLabel}</th>
                         <th style={{ padding: "0.75rem", textAlign: "left", fontSize: "0.875rem", fontWeight: 600 }}>Total</th>
                         <th style={{ padding: "0.75rem", textAlign: "left", fontSize: "0.875rem", fontWeight: 600 }}>Notes</th>
-                        <th style={{ padding: "0.75rem", textAlign: "center", fontSize: "0.875rem", fontWeight: 600 }}>Job Order</th>
+                        <th style={{ padding: "0.75rem", textAlign: "left", fontSize: "0.875rem", fontWeight: 600 }}>Make/Buy</th>
+                        <th style={{ padding: "0.75rem", textAlign: "center", fontSize: "0.875rem", fontWeight: 600 }}>JO / VQ</th>
                         <th style={{ padding: "0.75rem", textAlign: "center", fontSize: "0.875rem", fontWeight: 600 }}>Shipped</th>
                         <th style={{ padding: "0.75rem", textAlign: "center", fontSize: "0.875rem", fontWeight: 600 }}>Invoiced</th>
                         <th style={{ padding: "0.75rem", textAlign: "center", fontSize: "0.875rem", fontWeight: 600 }}>Action</th>
@@ -2794,6 +2899,23 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
                                 title={detail.Notes || "Click to edit notes"}
                               />
                             </td>
+                            <td style={{ padding: "0.75rem" }}>
+                              <select
+                                className="form-input"
+                                style={{ minWidth: "90px" }}
+                                value={detail.FulfillmentMethod === "Buy" ? "Buy" : "Make"}
+                                onChange={(e) => handleDetailChange(index, "FulfillmentMethod", e.target.value)}
+                                disabled={detail.VendorQuotationId != null && detail.VendorQuotationId > 0}
+                                title={
+                                  detail.VendorQuotationId
+                                    ? `Vendor RFQ #${detail.VendorQuotationId}`
+                                    : "Make in-house or buy from vendor"
+                                }
+                              >
+                                <option value="Make">Make</option>
+                                <option value="Buy">Buy</option>
+                              </select>
+                            </td>
                             <td style={{ padding: "0.75rem", textAlign: "center" }}>
                               <div
                                 className="line-cell-value"
@@ -2801,10 +2923,78 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
                                   display: "flex",
                                   alignItems: "center",
                                   justifyContent: "center",
+                                  gap: "0.35rem",
                                   minHeight: "2.5rem",
+                                  flexWrap: "wrap",
                                 }}
                               >
-                              {detail.ID > 0 && jobOrderDetailIds.has(detail.ID) ? (
+                              {isBuyLine(detail) ? (
+                                detail.VendorQuotationId && detail.VendorQuotationId > 0 ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        history.push(`/quotations/vendor?open=${detail.VendorQuotationId}`)
+                                      }
+                                      style={{
+                                        padding: "0.25rem 0.5rem",
+                                        backgroundColor: "#10b981",
+                                        color: "white",
+                                        border: "none",
+                                        borderRadius: "0.25rem",
+                                        fontSize: "0.75rem",
+                                        cursor: "pointer",
+                                        fontWeight: 500,
+                                      }}
+                                      title="View vendor RFQ"
+                                    >
+                                      View VQ
+                                    </button>
+                                    {detail.VendorOrderId && detail.VendorOrderId > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          history.push(`/purchasing/vendor-orders?open=${detail.VendorOrderId}`)
+                                        }
+                                        style={{
+                                          padding: "0.25rem 0.5rem",
+                                          backgroundColor: "#0ea5e9",
+                                          color: "white",
+                                          border: "none",
+                                          borderRadius: "0.25rem",
+                                          fontSize: "0.75rem",
+                                          cursor: "pointer",
+                                          fontWeight: 500,
+                                        }}
+                                        title="Open linked vendor order / PO"
+                                      >
+                                        View PO
+                                      </button>
+                                    )}
+                                  </>
+                                ) : canSave ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCreateVendorRfqForLine(detail)}
+                                    disabled={detail.ID === 0 || loading}
+                                    style={{
+                                      padding: "0.25rem 0.5rem",
+                                      backgroundColor: detail.ID === 0 ? "#9ca3af" : "#6366f1",
+                                      color: "white",
+                                      border: "none",
+                                      borderRadius: "0.25rem",
+                                      fontSize: "0.75rem",
+                                      cursor: detail.ID === 0 ? "not-allowed" : "pointer",
+                                      fontWeight: 500,
+                                    }}
+                                    title={detail.ID === 0 ? "Save order first" : "Create vendor RFQ for this Buy line"}
+                                  >
+                                    Create VQ
+                                  </button>
+                                ) : (
+                                  <span style={{ color: "#9ca3af", fontSize: "0.75rem" }}>—</span>
+                                )
+                              ) : detail.ID > 0 && jobOrderDetailIds.has(detail.ID) ? (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2894,8 +3084,9 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
                                 {/* Ship Button */}
                                 {canShip && (() => {
                                   const shippableItem = shippableItems.find(item => item.id === detail.ID);
-                                  const itemCanShip = shippableItem && shippableItem.availableQty > 0 &&
-                                    (!shippableItem.hasJobOrder || isJobOrderCompleted(shippableItem.jobOrderStatus));
+                                  const itemCanShip = !!shippableItem
+                                    && shippableItem.availableQty > 0
+                                    && isLineFulfillmentReady(detail, shippableItem);
 
                                   return itemCanShip ? (
                                     <button
@@ -3004,15 +3195,15 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
                   type="button"
                   className="btn-secondary"
                   onClick={handleBatchShip}
-                  disabled={loading || shippableItems.filter(item => item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))).length === 0}
+                  disabled={loading || countReadyShippable() === 0}
                   title="Create a new shipment for all ready-to-ship items"
                   style={{
                     padding: "0.5rem 1rem",
-                    backgroundColor: shippableItems.filter(item => item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))).length > 0 ? "#3b82f6" : "#9ca3af",
+                    backgroundColor: countReadyShippable() > 0 ? "#3b82f6" : "#9ca3af",
                     color: "white",
                     border: "none",
                     borderRadius: "0.375rem",
-                    cursor: shippableItems.filter(item => item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))).length > 0 ? "pointer" : "not-allowed",
+                    cursor: countReadyShippable() > 0 ? "pointer" : "not-allowed",
                     fontSize: "0.875rem",
                     fontWeight: "500"
                   }}
@@ -3135,21 +3326,15 @@ const CustomerOrderSlideout: React.FC<CustomerOrderSlideoutProps> = ({
                   type="button"
                   className="btn-secondary"
                   onClick={handleBatchInvoice}
-                  disabled={loading || invoiceableItems.filter(item => 
-                    item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))
-                  ).length === 0}
+                  disabled={loading || countReadyInvoiceable() === 0}
                   title="Create a new invoice for ready-to-invoice items"
                   style={{
                     padding: "0.5rem 1rem",
-                    backgroundColor: invoiceableItems.filter(item => 
-                      item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))
-                    ).length > 0 ? "#8b5cf6" : "#9ca3af",
+                    backgroundColor: countReadyInvoiceable() > 0 ? "#8b5cf6" : "#9ca3af",
                     color: "white",
                     border: "none",
                     borderRadius: "0.375rem",
-                    cursor: invoiceableItems.filter(item => 
-                      item.availableQty > 0 && (!item.hasJobOrder || isJobOrderCompleted(item.jobOrderStatus))
-                    ).length > 0 ? "pointer" : "not-allowed",
+                    cursor: countReadyInvoiceable() > 0 ? "pointer" : "not-allowed",
                     fontSize: "0.875rem",
                     fontWeight: "500"
                   }}

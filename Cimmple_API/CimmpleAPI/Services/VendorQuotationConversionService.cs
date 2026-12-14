@@ -688,5 +688,73 @@ namespace CimmpleAPI.Services
                 .FirstOrDefaultAsync(cancellationToken);
             return po is > 0 ? po : null;
         }
+
+        /// <summary>
+        /// When a vendor RFQ was carved from CO Buy lines, stamp matching CO lines with the VO id.
+        /// Matches by PartNo then part name against the VQ (or VO) line set.
+        /// </summary>
+        public static async Task LinkCustomerOrderBuyLinesAsync(
+            CimmpleDbContext context,
+            VendorQuotations quotation,
+            int vendorOrderId,
+            IEnumerable<(string? PartNo, string? PartName)> sourceLines,
+            CancellationToken cancellationToken = default)
+        {
+            if (context == null || quotation == null || vendorOrderId <= 0) return;
+
+            var customerOrderId = quotation.CustomerOrderId;
+            var rfqIds = new HashSet<int> { quotation.OrderID };
+            if (quotation.ParentQuotationID.HasValue && quotation.ParentQuotationID.Value > 0)
+            {
+                rfqIds.Add(quotation.ParentQuotationID.Value);
+                var parent = await context.VendorQuotations
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(
+                        q => q.OrderID == quotation.ParentQuotationID.Value && q.Tenantid == quotation.Tenantid,
+                        cancellationToken);
+                if (parent?.CustomerOrderId.HasValue == true && parent.CustomerOrderId.Value > 0)
+                    customerOrderId ??= parent.CustomerOrderId;
+            }
+
+            if (!customerOrderId.HasValue || customerOrderId.Value <= 0) return;
+
+            var lineList = sourceLines?
+                .Select(l => (
+                    PartNo: (l.PartNo ?? "").Trim(),
+                    PartName: (l.PartName ?? "").Trim()))
+                .Where(l => l.PartNo.Length > 0 || l.PartName.Length > 0)
+                .ToList() ?? new List<(string PartNo, string PartName)>();
+            if (lineList.Count == 0) return;
+
+            var coLines = await context.CustomerOrderDetails
+                .Where(d => d.OrderID == customerOrderId.Value
+                    && d.Tenantid == quotation.Tenantid
+                    && d.VendorQuotationId.HasValue
+                    && rfqIds.Contains(d.VendorQuotationId.Value))
+                .ToListAsync(cancellationToken);
+            if (coLines.Count == 0) return;
+
+            foreach (var coLine in coLines)
+            {
+                var partNo = (coLine.PartNo ?? "").Trim();
+                var partName = (coLine.partname ?? "").Trim();
+                var match = lineList.FirstOrDefault(l =>
+                    partNo.Length > 0
+                    && string.Equals(l.PartNo, partNo, StringComparison.OrdinalIgnoreCase));
+                if (match.PartNo.Length == 0 && match.PartName.Length == 0 && partName.Length > 0)
+                {
+                    match = lineList.FirstOrDefault(l =>
+                        string.Equals(l.PartName, partName, StringComparison.OrdinalIgnoreCase));
+                }
+                if (match.PartNo.Length == 0 && match.PartName.Length == 0) continue;
+
+                coLine.VendorOrderId = vendorOrderId;
+                if (string.IsNullOrWhiteSpace(coLine.FulfillmentMethod)
+                    || !string.Equals(coLine.FulfillmentMethod, "Buy", StringComparison.OrdinalIgnoreCase))
+                {
+                    coLine.FulfillmentMethod = "Buy";
+                }
+            }
+        }
     }
 }

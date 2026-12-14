@@ -108,6 +108,23 @@ namespace CimmpleAPI.Controllers
             return null;
         }
 
+        protected bool IsCustomerPortal()
+        {
+            var portal = User?.FindFirst("portalType")?.Value;
+            return string.Equals(portal, "customer", StringComparison.OrdinalIgnoreCase);
+        }
+
+        protected int? GetCustomerId()
+        {
+            var claim = User?.FindFirst("customerId")?.Value;
+            if (int.TryParse(claim, out var id) && id > 0)
+            {
+                return id;
+            }
+
+            return null;
+        }
+
         protected bool CanAccessAllLocations()
         {
             var claim = User?.FindFirst("canAccessAllLocations")?.Value;

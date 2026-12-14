@@ -29,6 +29,10 @@ export interface AuthUser {
   vendorId?: number;
   vendorCode?: string;
   vendorName?: string;
+  customerId?: number;
+  customerCode?: string;
+  customerName?: string;
+  portalCompanyName?: string;
   portalType: string;
   locations: AuthLocation[];
   permissions: AuthPermission[];
@@ -61,7 +65,7 @@ export const DEFAULT_SESSION_TIMEOUT_MINUTES = 30;
 export type StoredSessionState = "none" | "valid" | "idle" | "expired";
 
 export class AuthService {
-  public static persistSession(response: LoginResponse, portal: "erp" | "vendor" = "erp") {
+  public static persistSession(response: LoginResponse, portal: "erp" | "vendor" | "customer" = "erp") {
     const user = response.user;
     const displayName =
       [user.firstName, user.lastName].filter(Boolean).join(" ") || user.userName;
@@ -81,6 +85,10 @@ export class AuthService {
       vendorId: user.vendorId || null,
       vendorCode: user.vendorCode || "",
       vendorName: user.vendorName || "",
+      customerId: user.customerId || null,
+      customerCode: user.customerCode || "",
+      customerName: user.customerName || "",
+      portalCompanyName: user.portalCompanyName || "",
       portalType: user.portalType || portal,
       sessionTimeoutMinutes: response.sessionTimeoutMinutes,
       expiresAtUtc: response.expiresAtUtc,
@@ -90,6 +98,10 @@ export class AuthService {
       localStorage.setItem("vendorToken", response.accessToken);
       localStorage.setItem("vendorRefreshToken", response.refreshToken);
       localStorage.setItem("vendorStorage", JSON.stringify(storage));
+    } else if (portal === "customer") {
+      localStorage.setItem("customerToken", response.accessToken);
+      localStorage.setItem("customerRefreshToken", response.refreshToken);
+      localStorage.setItem("customerStorage", JSON.stringify(storage));
     } else {
       localStorage.setItem(TOKEN_KEY, response.accessToken);
       localStorage.setItem(REFRESH_KEY, response.refreshToken);
@@ -457,6 +469,45 @@ export class AuthService {
     return data;
   }
 
+  public static async customerLogin(tenantCode: string, email: string, password: string): Promise<LoginResponse> {
+    const { data } = await Instense.post<LoginResponse>("/Auth/CustomerLogin", {
+      tenantCode,
+      email,
+      password,
+    });
+    AuthService.persistSession(data, "customer");
+    AuthService.markActivity();
+    return data;
+  }
+
+  public static async customerSignup(payload: {
+    tenantCode: string;
+    email: string;
+    password: string;
+    companyName: string;
+    contactName: string;
+    phone?: string;
+  }): Promise<{ accountCreated: true; message?: string } | LoginResponse> {
+    const { data } = await Instense.post("/Auth/CustomerSignup", payload, { timeout: 30000 });
+    if (data?.accountCreated) {
+      return { accountCreated: true, message: data.message };
+    }
+    AuthService.persistSession(data as LoginResponse, "customer");
+    AuthService.markActivity();
+    return data as LoginResponse;
+  }
+
+  public static async resolveTenantCode(code: string): Promise<{ tenantId: number; code: string; name: string; status: string }> {
+    const { data } = await Instense.get("/Auth/ResolveTenantCode", { params: { code } });
+    return data;
+  }
+
+  public static clearCustomerSession() {
+    localStorage.removeItem("customerToken");
+    localStorage.removeItem("customerRefreshToken");
+    localStorage.removeItem("customerStorage");
+  }
+
   /** In-flight refresh shared by SessionKeepAlive + Axios 401 interceptor (avoids rotating the same token twice). */
   private static refreshInFlight: Promise<Pick<LoginResponse, "accessToken"> | null> | null = null;
 
@@ -478,9 +529,16 @@ export class AuthService {
    * rotated by another tab reuses that tab's new session instead of sending the stale token.
    */
   private static async refreshAcrossTabs(): Promise<Pick<LoginResponse, "accessToken"> | null> {
-    const isVendor = (window.location.pathname || "").startsWith("/vendor");
-    const refreshKey = isVendor ? "vendorRefreshToken" : REFRESH_KEY;
-    const tokenKey = isVendor ? "vendorToken" : TOKEN_KEY;
+    const path = window.location.pathname || "";
+    const isVendor = path.startsWith("/vendor");
+    const isCustomer = path.startsWith("/customer");
+    const portal = isVendor ? "vendor" : isCustomer ? "customer" : "erp";
+    const refreshKey = isVendor
+      ? "vendorRefreshToken"
+      : isCustomer
+        ? "customerRefreshToken"
+        : REFRESH_KEY;
+    const tokenKey = isVendor ? "vendorToken" : isCustomer ? "customerToken" : TOKEN_KEY;
     const tokenAtStart = localStorage.getItem(refreshKey);
     if (!tokenAtStart) return null;
 
@@ -493,7 +551,7 @@ export class AuthService {
       }
       try {
         const { data } = await Instense.post<LoginResponse>("/Auth/Refresh", { refreshToken: current });
-        AuthService.persistSession(data, isVendor ? "vendor" : "erp");
+        AuthService.persistSession(data, portal);
         return data;
       } catch (err: any) {
         if (err?.response?.status === 401) {
@@ -505,7 +563,7 @@ export class AuthService {
 
     const locks = (navigator as any).locks;
     if (locks?.request) {
-      return locks.request(`cimmple-auth-refresh-${isVendor ? "vendor" : "erp"}`, run);
+      return locks.request(`cimmple-auth-refresh-${portal}`, run);
     }
     return run();
   }

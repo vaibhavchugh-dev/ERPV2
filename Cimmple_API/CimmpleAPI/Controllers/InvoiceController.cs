@@ -76,12 +76,43 @@ namespace CimmpleAPI.Controllers
                     .FirstOrDefault()?
                     .ToString("yyyy-MM-dd");
 
+                var vendorOrderIds = detailsList
+                    .Where(d => d.VendorOrderId.HasValue && d.VendorOrderId.Value > 0)
+                    .Select(d => d.VendorOrderId!.Value)
+                    .Distinct()
+                    .ToList();
+                var receivedByVendorOrderPart = new Dictionary<(int OrderId, string PartNo), int>();
+                if (vendorOrderIds.Count > 0)
+                {
+                    var voLines = _context.VendorOrderDetails
+                        .AsNoTracking()
+                        .Where(v => vendorOrderIds.Contains(v.OrderID) && v.Tenantid == tenantId)
+                        .Select(v => new { v.OrderID, v.PartNo, v.ReceivedQty })
+                        .ToList();
+                    foreach (var group in voLines.GroupBy(v => (v.OrderID, PartNo: (v.PartNo ?? "").Trim().ToLowerInvariant())))
+                    {
+                        receivedByVendorOrderPart[group.Key] = group.Sum(x => x.ReceivedQty ?? 0);
+                    }
+                }
+
                 var invoiceableItems = detailsList.Select(d =>
                 {
                     var calculatedInvoicedQty = invoiceDetails.ContainsKey(d.ID) ? invoiceDetails[d.ID] : d.InvoicedQty;
                     var shippedQty = shippedByDetail.ContainsKey(d.ID) ? shippedByDetail[d.ID] : 0;
                     var availableToInvoice = shippedQty - calculatedInvoicedQty;
                     var hasJobOrder = jobOrdersByDetail.ContainsKey(d.ID);
+                    var fulfillmentMethod = string.IsNullOrWhiteSpace(d.FulfillmentMethod) ? "Make" : d.FulfillmentMethod.Trim();
+                    var isBuy = string.Equals(fulfillmentMethod, "Buy", StringComparison.OrdinalIgnoreCase);
+                    var vendorOrderId = d.VendorOrderId;
+                    var buyReady = false;
+                    if (isBuy && vendorOrderId.HasValue && vendorOrderId.Value > 0)
+                    {
+                        var partKey = (vendorOrderId.Value, (d.PartNo ?? "").Trim().ToLowerInvariant());
+                        var received = receivedByVendorOrderPart.TryGetValue(partKey, out var qty) ? qty : 0;
+                        // Invoice follows shipped qty; buyReady mirrors ship rule for UI gating before ship.
+                        buyReady = BuyFulfillmentRules.IsBuyReady(d.QtyOrdered, 0, received)
+                            || availableToInvoice > 0;
+                    }
 
                     return new
                     {
@@ -99,7 +130,10 @@ namespace CimmpleAPI.Controllers
                         discountType = string.IsNullOrWhiteSpace(d.DiscountType) ? "Percent" : d.DiscountType,
                         hasJobOrder,
                         jobOrderStatus = hasJobOrder ? jobOrdersByDetail[d.ID] : "No Job Order",
-                        minInvoiceDate
+                        minInvoiceDate,
+                        fulfillmentMethod,
+                        vendorOrderId,
+                        buyReady
                     };
                 }).ToList();
 

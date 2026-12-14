@@ -4,6 +4,7 @@
  * (do not fall back to full access).
  */
 export const PAGES_WITH_LEVEL2_ACTIONS = new Set([
+  "/sales/customer-requests",
   "/quotations/customer",
   "/orders/customer",
   "/orders/customer-shipments",

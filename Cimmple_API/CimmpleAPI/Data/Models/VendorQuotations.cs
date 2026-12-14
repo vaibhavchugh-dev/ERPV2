@@ -67,6 +67,9 @@ namespace CimmpleAPI.Data.Models
 
         public bool? IsResponseOnly { get; set; }
 
+        /// <summary>Source customer order when RFQ was created from Buy lines.</summary>
+        public int? CustomerOrderId { get; set; }
+
         // Navigation properties
         public virtual ICollection<VendorQuotationsDetails> VendorQuotationsDetails { get; set; }
     }

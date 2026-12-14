@@ -253,6 +253,7 @@ namespace CimmpleAPI.Controllers
                         : null,
                     buyerName = quotation.BuyerName ?? "",
                     customerRefNo = quotation.CustomerRefNo ?? "",
+                    requestId = quotation.RequestId,
                     isConverted = quotation.isConverted ?? 0,
                     convertedOrderId = quotation.convertedOrderId,
                     convertedOrderNumber = quotation.convertedOrderId.HasValue && quotation.convertedOrderId.Value > 0
@@ -2965,6 +2966,14 @@ namespace CimmpleAPI.Controllers
                         masterQuotation.isconverted = 1;
                     }
                 }
+
+                // If this RFQ was carved from a CO Buy path, stamp VendorOrderId on matching CO lines.
+                VendorQuotationConversionService.LinkCustomerOrderBuyLinesAsync(
+                    _context,
+                    quotation,
+                    vendorOrder.OrderID,
+                    quotationDetails.Select(d => (d.PartNo, d.itemname)))
+                    .GetAwaiter().GetResult();
 
                 _context.SaveChanges();
                 transaction.Commit();
